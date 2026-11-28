@@ -327,3 +327,54 @@ async def test_the_intent_agent_takes_the_step_cap_it_is_given(tmp_path: Path) -
     await run_intent(GOAL, model, run_dir=tmp_path, max_steps=2)
     start = json.loads((tmp_path / "agents" / "intent.jsonl").read_text(encoding="utf-8").splitlines()[0])
     assert start["max_steps"] == 2
+
+
+PAGE_WITH_LINKS = '- navigation:\n  - link "Overview":\n    - /url: /app\n  - link "Readings":\n    - /url: /app/vitals\n- heading "Overview" [level=1]'
+GUESSED = {"steps": [{"action": "goto", "value": "/readings"}], "expect": [{"kind": "visible", "target": {"role": "heading", "name": "Log a reading"}}]}
+BY_LINK = {
+    "steps": [{"action": "click", "target": {"role": "link", "name": "Readings"}}],
+    "expect": [{"kind": "visible", "target": {"role": "heading", "name": "Log a reading"}}],
+}
+
+
+async def test_a_check_that_opens_an_address_the_app_never_showed_is_sent_back_once(tmp_path: Path) -> None:
+    """Found on a real app: the goal said "the Readings page", the page showed a link to /app/vitals, and the
+    check opened /readings. It was approved with --yes and the coding agent was sent to make it pass."""
+    model = ScriptedChatModel(
+        submit(behaviours=["The helper text shows"], checks=[_check("helper", "Helper text shows", GUESSED)]),
+        submit(checks=[_check("helper", "Helper text shows", BY_LINK)]),
+    )
+    result = await run_intent("On the Readings page show a helper text", model, run_dir=tmp_path, ui_snapshot=PAGE_WITH_LINKS)
+
+    [check] = result.checks
+    assert [s.action for s in check.check.steps] == ["click"] and result.dropped == []
+    sent_back = model.seen[1][1].content
+    assert "/readings" in sent_back and "a guess" in sent_back and "/app/vitals" in sent_back  # what the page did show
+    assert not any("/readings" in a for a in result.spec.assumptions)
+
+
+async def test_a_guessed_address_the_agent_keeps_is_kept_and_said_at_approval(tmp_path: Path) -> None:
+    """A page that does not exist yet has no link to click: the check is not lost, and the guess is not hidden."""
+    model = ScriptedChatModel(
+        submit(behaviours=["The helper text shows"], checks=[_check("helper", "Helper text shows", GUESSED)]),
+        submit(checks=[_check("helper", "Helper text shows", GUESSED)]),
+    )
+    result = await run_intent("On the Readings page show a helper text", model, run_dir=tmp_path, ui_snapshot=PAGE_WITH_LINKS)
+
+    assert [c.id for c in result.checks] == ["helper"] and result.dropped == []
+    [warning] = [a for a in result.spec.assumptions if "/readings" in a]
+    assert "guess" in warning and "helper" in warning
+
+
+async def test_an_address_the_goal_or_the_page_gives_is_not_a_guess(tmp_path: Path) -> None:
+    shown = {**GUESSED, "steps": [{"action": "goto", "value": "/app/vitals"}]}
+    named = {**GUESSED, "steps": [{"action": "goto", "value": "/pricing"}]}
+    model = ScriptedChatModel(submit(behaviours=["x"], checks=[_check("shown", "s", shown), _check("named", "n", named), _check("home", "h", ADD)]))
+
+    result = await run_intent("Add a page at /pricing with a heading", model, run_dir=tmp_path, ui_snapshot=PAGE_WITH_LINKS)
+
+    assert len(result.checks) == 3 and len(model.seen) == 1  # nothing sent back
+
+    # A page that shows no address at all (one screen, no links) gives nothing to judge a guess by.
+    alone = ScriptedChatModel(submit(behaviours=["x"], checks=[_check("helper", "h", GUESSED)]))
+    assert len((await run_intent("Readings", alone, run_dir=tmp_path, ui_snapshot='- heading "Hi"')).checks) == 1 and len(alone.seen) == 1

@@ -19,10 +19,12 @@ goal would be tested differently. Code keeps the rest in its own hands:
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, Field, ValidationError
@@ -154,6 +156,15 @@ async def run_intent(
     result.questions = questions
 
     valid, invalid = _validated(draft.checks)
+    # A check that opens an address nobody gave is sent back like an invalid one. If it comes back the
+    # same (a page that does not exist yet has no link to click), it is kept and the guess is said.
+    known = _known_addresses(" ".join([goal, spec.goal, *(c.text for c in spec.corrections)]), ui_snapshot, existing)
+    guessed = {c.id: (c, _guessed_address(c.check, known)) for c in valid if known and _guessed_address(c.check, known)}
+    valid = [c for c in valid if c.id not in guessed]
+    invalid += [
+        (check_id, check.check.model_dump(mode="json", exclude_none=True), _why_a_guess(address, known))
+        for check_id, (check, address) in guessed.items()
+    ]
     if invalid:
         fixing = AgentSpec(
             name="intent",
@@ -174,8 +185,16 @@ async def run_intent(
         fixed_valid, still_invalid = _validated(fixed)
         valid += fixed_valid
         answered = {c.id for c in fixed}
-        result.dropped = [(check_id, why) for check_id, _raw, why in still_invalid]
-        result.dropped += [(check_id, why) for check_id, _raw, why in invalid if check_id not in answered]
+        result.dropped = [(check_id, why) for check_id, _raw, why in still_invalid if check_id not in guessed]
+        result.dropped += [(check_id, why) for check_id, _raw, why in invalid if check_id not in answered and check_id not in guessed]
+        valid += [check for check_id, (check, _address) in guessed.items() if check_id not in {c.id for c in fixed_valid}]
+        still_guessed = [
+            f"The check '{c.id}' opens {address}, which is a guess: neither the goal nor the app's page gave that address."
+            for c in valid
+            if c.id in guessed and (address := _guessed_address(c.check, known))
+        ]
+        if still_guessed:
+            result.spec = result.spec.model_copy(update={"assumptions": _merged(result.spec.assumptions, still_guessed)})
 
     result.checks = _merge(existing, valid, set(draft.remove_checks), updating=bool(correction))
     return result
@@ -233,11 +252,53 @@ def _capped(line: str) -> str:
 
 
 def _fix_task(invalid: list[tuple[str, dict[str, Any], str]]) -> str:
-    parts = ["These draft checks are not valid in the check language. Return each one corrected, with the same id:", ""]
+    parts = ["These draft checks cannot be used as they are. Return each one corrected, with the same id:", ""]
     for check_id, raw, why in invalid:
         parts += [f"- {check_id}: {why}", f"  you wrote: {raw!r}"[:1200]]
     parts += ["", "Return only these checks. A check that cannot be made valid may be left out."]
     return "\n".join(parts)
+
+
+_ADDRESS_IN_TEXT = re.compile(r"(?<![\w.:])/[A-Za-z0-9_\-./~%]*")
+_ADDRESS_ON_PAGE = re.compile(r"/url:\s*(\S+)")
+
+
+def _path(address: str) -> str:
+    """An address as a path to compare: no site, no query, no trailing slash."""
+    return (urlsplit(address.strip().strip('"')).path.rstrip("/") or "/").lower()
+
+
+def _known_addresses(said: str, ui_snapshot: str, existing: Sequence[SavedCheck]) -> set[str]:
+    """The addresses a check may open without guessing. Empty when the page showed none.
+
+    Seen on a real app: the goal named "the Readings page", the page linked to /app/vitals, and the
+    drafted check opened /readings. Known are the links the page showed, the addresses written in
+    the goal, the intent or a correction, and what earlier checks open. A page with no link at all
+    gives nothing to judge by, so nothing is called a guess there.
+    """
+    shown = {_path(found) for found in _ADDRESS_ON_PAGE.findall(ui_snapshot)}
+    if not shown:
+        return set()
+    named = {_path(found) for found in _ADDRESS_IN_TEXT.findall(said)}
+    opened = {_path(step.value) for check in existing for step in check.check.steps if step.action == "goto" and step.value}
+    return shown | named | opened | {"/"}
+
+
+def _guessed_address(check: Check, known: set[str]) -> str:
+    """The first address ``check`` opens that nobody gave, or ''."""
+    for step in check.steps:
+        if step.action == "goto" and step.value and _path(step.value) not in known:
+            return step.value
+    return ""
+
+
+def _why_a_guess(address: str, known: set[str]) -> str:
+    shown = ", ".join(sorted(known)[:12])
+    return (
+        f"it opens {address}, which is a guess: neither the goal nor the app's page gave that address. The addresses "
+        f"the app showed are {shown}. Open one of those, or start from the page you were shown and click the link "
+        "that leads there. Keep the address only if the page does not exist yet and the goal is to add it"
+    )
 
 
 def _real_questions(questions: list[Question]) -> list[Question]:

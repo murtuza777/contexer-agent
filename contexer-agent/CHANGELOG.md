@@ -38,6 +38,11 @@ The entries marked *field test* come from running Contexer on a real app with a 
 
 ### Changed
 
+- **A drafted check that opens an address nobody gave is sent back** (*field test*). The goal said "the
+  Readings page", the app's page linked to `/app/vitals`, and the check opened `/readings`. Such a check
+  goes back to the model once with the addresses the app did show. If it comes back the same (a page
+  that does not exist yet has no link to click) it is kept, and the guess is listed under what was
+  assumed, where you see it before you approve.
 - **`contexer test` exits 2 when the tester checked nothing** (*field test*). The tester opened an
   address that was a guess, saw "Page not found" and submitted a question; the run said "No
   confirmed bugs" and exited 0 with not one behaviour checked. That is now "Could not test". A script
