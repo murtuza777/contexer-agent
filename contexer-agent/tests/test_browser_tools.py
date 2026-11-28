@@ -345,3 +345,24 @@ async def test_a_failed_expect_says_what_the_app_is_telling_the_user(tmp_path: P
             assert "The page is showing" not in passed
             assert session.recorder.observations[0].messages == ["Enter your name"]
             assert session.recorder.observations[1].messages == []
+
+
+async def test_a_failed_expect_says_when_the_browser_itself_refused_the_form(tmp_path: Path) -> None:
+    """Found on a real app: a required field was left empty, the browser showed "Please fill out this
+    field" and did not submit. That bubble is not in the page, so the tester reported "accepted with no
+    message" for a form that had been refused."""
+    (tmp_path / "index.html").write_text(
+        "<!doctype html><title>Readings</title><form onsubmit=\"event.preventDefault(); document.getElementById('out').textContent = 'saved'\">"
+        "<label>Systolic <input type=number required></label><label>Diastolic <input type=number required></label>"
+        "<button>Save reading</button></form><p id=out data-testid=out></p>",
+        encoding="utf-8",
+    )
+    with open_app(tmp_path) as running:
+        async with BrowserSession(running.url) as session:
+            await call(session, "fill", target={"label": "Diastolic"}, value="80")
+            await call(session, "click", target={"role": "button", "name": "Save reading"})
+            failed = await call(session, "expect", kind="text", target={"test_id": "out"}, equals="saved")
+
+            assert failed.startswith("e1 FAIL")
+            [message] = session.recorder.observations[0].messages
+            assert message.startswith('the browser did not submit the form: "Systolic" says "') and message in failed

@@ -48,6 +48,13 @@ The entries marked *field test* come from running Contexer on a real app with a 
 - **The app's address no longer depends on which name answers first** (*field test*). When the first
   request timed out while the app compiled, `localhost` answered next and that run used `localhost`
   where the run before used `127.0.0.1`: the same project signed in on one run and not on the next.
+- **The tester sees the browser's own "Please fill out this field"** (*field test*). That bubble is not part
+  of the page, so a form the browser refused was reported as "accepted with no message". A failed
+  `expect` now says the browser did not submit the form, and which field said what.
+- **The challenger is told when the steps started signed in** (*field test*). It set aside a reproduced
+  finding because "the steps never signed in"; with `[auth]` they do not need to.
+- **The hand-off says when `contexer.toml` is not in git** (*field test*). A pull request carried the
+  contract and not the sign-in its checks need, so the next clone replayed them signed out.
 - `contexer test --help` names the `contexer.toml` sections it points at. They were read as markup
   and dropped: "(default:  tokens, else 1,500,000)".
 - `contexer issue build` refusing a dollar limit it cannot keep no longer tells you to use

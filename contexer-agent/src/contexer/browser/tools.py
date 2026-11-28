@@ -470,8 +470,33 @@ class BrowserSession:
                 if await alerts.nth(i).is_visible()
             ]
         except Exception:
-            return []
-        return [text[:200] for text in texts if text][:3]
+            texts = []
+        refused = await self._refused_by_the_browser(page)
+        return [text[:200] for text in [*texts, refused] if text][:3]
+
+    async def _refused_by_the_browser(self, page: Page) -> str:
+        """The browser's own "Please fill out this field", which is a bubble and not part of the page.
+
+        A form with an invalid field is not submitted: the browser focuses the field and shows its
+        message. Seen on a real app, where a refused form was reported as "accepted with no message".
+        Only the focused field counts: an empty required field nobody has tried to submit says nothing.
+        """
+        try:
+            found = await page.evaluate(
+                """() => {
+                    const field = document.activeElement;
+                    if (!field || !field.form || typeof field.checkValidity !== "function" || field.validity.valid) return null;
+                    const label = (field.labels && field.labels[0] && field.labels[0].innerText) || field.getAttribute("aria-label")
+                        || field.getAttribute("placeholder") || field.getAttribute("name") || "a field";
+                    return [label, field.validationMessage || "it is not valid"];
+                }"""
+            )
+        except Exception:
+            return ""
+        if not found:
+            return ""
+        label, message = (" ".join(str(part).split())[:80] for part in found)
+        return f'the browser did not submit the form: "{label}" says "{message}"'
 
     def _on_app(self, url: str) -> bool:
         return urlparse(url).scheme in ("http", "https") and _origin(url) == self._origin
