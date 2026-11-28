@@ -38,6 +38,11 @@ The entries marked *field test* come from running Contexer on a real app with a 
 
 ### Changed
 
+- **Checks are drafted from the page sign-in lands on** (*field test*). On an app whose `/` is a public
+  landing page even for a signed-in person, checks were drafted from that page: the model never saw the
+  app's own menu and wrote a check that clicked "Create a free account". With `[auth]`, the page shown
+  to the drafting model is now where the sign-in ended, with its address. With this and the entry below,
+  the same goal that failed three live runs was built by OpenCode in one attempt and proven.
 - **A drafted check that opens an address nobody gave is sent back** (*field test*). The goal said "the
   Readings page", the app's page linked to `/app/vitals`, and the check opened `/readings`. Such a check
   goes back to the model once with the addresses the app did show. If it comes back the same (a page
