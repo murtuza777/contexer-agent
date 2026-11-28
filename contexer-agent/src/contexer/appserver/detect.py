@@ -39,10 +39,12 @@ class StartPlan:
     install_argv: list[str] | None = None
     ready_path: str = "/"
     ready_timeout: float = 120.0
+    # The name the browser uses for the app ([app] host). The app still listens on HOST.
+    host: str = HOST
 
     @property
     def url(self) -> str:
-        return f"http://{HOST}:{self.port}/"
+        return f"http://{self.host}:{self.port}/"
 
 
 def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> StartPlan:
@@ -66,6 +68,7 @@ def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> 
             install_argv=install,
             ready_path=settings.ready_path,
             ready_timeout=settings.ready_timeout,
+            host=settings.host,
         )
 
     if pkg is None:
@@ -96,6 +99,7 @@ def plan_start(project_dir: str | Path, settings: AppSettings | None = None) -> 
         install_argv=install,
         ready_path=settings.ready_path,
         ready_timeout=settings.ready_timeout,
+        host=settings.host,
     )
 
 

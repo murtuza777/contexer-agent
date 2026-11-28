@@ -42,6 +42,10 @@ class AppSettings(BaseModel):
 
     start: str | None = None
     port: int | None = None
+    # The name the browser opens the app at. An app that only lets people sign in from
+    # http://localhost:3000 needs `host = "localhost"` and `port = 3000`. Where the app listens
+    # does not change, and a name that is not this machine is refused.
+    host: Literal["127.0.0.1", "localhost"] = "127.0.0.1"
     ready_path: str = "/"
     ready_timeout: float = 120.0
     install: bool = True
