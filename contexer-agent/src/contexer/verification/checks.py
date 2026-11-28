@@ -466,9 +466,19 @@ class CheckResult(BaseModel):
     flaky: bool = False
     # What the first replay saw, when ``flaky``.
     first_failure: str = ""
+    # A failed check only: the app moved the browser off the page the check opened before the check
+    # did anything there ("from /app to /login"), and what that usually means for this project.
+    redirect: str = ""
+    redirect_advice: str = ""
 
     def summary(self) -> str:
         """One-line evidence statement."""
+        if self.passed or not self.redirect:
+            return self._what_happened()
+        told = f"{self._what_happened()} (the app sent the browser {self.redirect} before the check did anything there"
+        return told + (f"; {self.redirect_advice})" if self.redirect_advice else ")")
+
+    def _what_happened(self) -> str:
         if self.failed_step:
             return f"Could not perform {self.failed_step}"
         if self.passed:

@@ -78,6 +78,7 @@ async def challenge(
     budget: Budget | None = None,
     secrets: Sequence[str] = (),
     max_steps: int = DEFAULT_MAX_STEPS,
+    signed_in: bool = False,
 ) -> ChallengeResult:
     """Review ``confirmed`` bugs. Returns the ones that stand and the ones set aside, in their original order.
 
@@ -90,7 +91,7 @@ async def challenge(
     spec = AgentSpec(
         name="challenger", system_prompt=challenger_prompt(), output_schema=Verdicts, max_steps=max_steps, timeout=180.0
     )
-    ran = await run_agent(spec, model, [], _task(items, intent), run_dir=run_dir, secrets=list(secrets), budget=budget)
+    ran = await run_agent(spec, model, [], _task(items, intent, signed_in), run_dir=run_dir, secrets=list(secrets), budget=budget)
     result.status, result.error, result.steps = ran.status, ran.error, ran.steps
     result.tokens_in, result.tokens_out, result.cost_usd = ran.tokens_in, ran.tokens_out, ran.cost_usd
     if not isinstance(ran.output, Verdicts):
@@ -106,7 +107,7 @@ async def challenge(
     return result
 
 
-def _task(items: list[Confirmed], intent: str) -> str:
+def _task(items: list[Confirmed], intent: str, signed_in: bool = False) -> str:
     parts = ["## What the app should do (the intent)", intent.strip(), "", "## Findings, each reproduced by replay"]
     for number, item in enumerate(items, 1):
         finding = item.finding
@@ -114,7 +115,12 @@ def _task(items: list[Confirmed], intent: str) -> str:
         evidence = [
             f"Title: {finding.title}",
             *([f"The tester's note: {finding.description}"] if finding.description else []),
-            "Steps, from a freshly loaded app:",
+            # With [auth] the browser is signed in before the first step. Left unsaid, a real bug in the
+            # signed-in area was set aside because "the steps never signed in".
+            "Steps, from a freshly loaded app in a browser already signed in with the project's test account "
+            "(the sign-in is done before every check and is not among the steps):"
+            if signed_in and item.check.login is not False
+            else "Steps, from a freshly loaded app:",
             *[f"  {line}" for line in item.check.describe_lines()],
             f"What happened: {seen}",
             "The app was showing: " + ("; ".join(finding.messages) if finding.messages else "no message"),

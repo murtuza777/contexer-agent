@@ -159,6 +159,12 @@ class VerificationSession:
                 f"Could not sign in with the [auth] flow in contexer.toml: {self.sign_in_error}. "
                 "Check the test credentials and the [auth] steps"
             )
+            if app.kind == "dev":
+                # Seen on a real app: it refused the sign-in because of the address, not the password.
+                app_error += (
+                    f". Contexer opened the app at {app.url}; if the app only lets people sign in from one "
+                    "address, set that address's `host` and `port` under [app] in contexer.toml"
+                )
             if (self.run.path / "sign-in.jpg").is_file():
                 app_error += " (screenshot: sign-in.jpg in the run folder)"
             app_error += "."

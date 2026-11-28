@@ -195,6 +195,7 @@ The hook never approves, edits or skips a check, and writes only under
 [app]
 start = "npm run dev -- --port {port}"   # default: package.json dev/start script
 port = 5173                              # default: a free port
+host = "localhost"                       # the name the browser opens the app at; default 127.0.0.1
 ready_path = "/"
 ready_timeout = 120
 install = true                           # npm ci (lockfile) / npm install when node_modules is missing,

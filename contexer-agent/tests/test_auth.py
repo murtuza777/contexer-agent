@@ -225,3 +225,76 @@ def test_a_sign_in_that_breaks_outside_its_steps_is_still_a_sign_in_error(
     [reason] = result.decision.reasons
     assert reason.startswith("Could not sign in with the [auth] flow in contexer.toml:")
     assert "RuntimeError" in reason and "browser has been closed" in reason
+
+
+async def test_a_check_the_app_sent_to_its_sign_in_page_says_so(members_app: Path) -> None:
+    """Found on a real project: a teammate's clone had the contracts and no [auth], every signed-in check
+    failed, and nothing said the app had sent the browser to its sign-in page."""
+    members_only = Check.model_validate(
+        {"steps": [{"action": "goto", "value": "/index.html"}], "expect": [{"kind": "visible", "target": {"role": "heading", "name": "Dashboard"}}]}
+    )
+    with StaticAppServer(members_app) as server:
+        [result] = await CheckRunner(action_timeout=2.0).run(server.url, [("members-only", members_only)])
+
+    assert not result.passed
+    assert result.redirect == "from /index.html to /login.html"
+    assert "the app sent the browser from /index.html to /login.html" in result.summary()
+    assert "no [auth]" in result.summary()
+
+
+async def test_a_signed_in_check_of_the_sign_in_page_says_it_started_signed_in(members_app: Path) -> None:
+    """The other direction: a contract written before the project had [auth] checks the sign-in form, and
+    once [auth] is there the app sends a signed-in browser away from that form."""
+    os.environ.update(MEMBERS_EMAIL="demo@example.com", MEMBERS_PASSWORD="correct-horse")
+    auth = load_project_config(members_app).auth
+    assert auth is not None
+    sign_in_form = Check.model_validate(
+        {"steps": [{"action": "goto", "value": "/login.html"}, {"action": "click", "target": {"role": "button", "name": "Sign in"}}], "expect": [{"kind": "url", "contains": "login"}]}
+    )
+    runner = CheckRunner(action_timeout=2.0)
+    with StaticAppServer(members_app) as server:
+        state = await runner.sign_in(server.url, auth.url, auth.as_check())
+        [result] = await runner.run(server.url, [("sign-in-form", sign_in_form)], storage_state=state)
+
+    assert not result.passed and result.redirect == "from /login.html to /index.html"
+    assert '"login": false' in result.summary() and "signed in" in result.summary()
+
+
+async def test_a_check_that_moved_by_its_own_click_is_not_called_a_redirect(members_app: Path) -> None:
+    os.environ.update(MEMBERS_EMAIL="demo@example.com", MEMBERS_PASSWORD="correct-horse")
+    signs_in = Check.model_validate(
+        {
+            "login": False,
+            "steps": [
+                {"action": "goto", "value": "/login.html"},
+                {"action": "fill", "target": {"label": "Email"}, "value": "${MEMBERS_EMAIL}"},
+                {"action": "fill", "target": {"label": "Password"}, "value": "${MEMBERS_PASSWORD}"},
+                {"action": "click", "target": {"role": "button", "name": "Sign in"}},
+            ],
+            "expect": [{"kind": "visible", "target": {"role": "heading", "name": "No such heading"}}],
+        }
+    )
+    from contexer.verification.checks import allow_secret_names
+
+    allow_secret_names(list(SECRETS))
+    with StaticAppServer(members_app) as server:
+        [result] = await CheckRunner(action_timeout=2.0).run(server.url, [("signs-in", signs_in)])
+
+    assert not result.passed and result.redirect == "" and "sent the browser" not in result.summary()
+
+
+def test_a_refused_sign_in_on_a_started_app_says_where_the_app_was_opened(members_app: Path) -> None:
+    """Found on a real app: it refused the sign-in because of the address it was opened at, and the only
+    advice was to check the password."""
+    import sys
+
+    with (members_app / "contexer.toml").open("a", encoding="utf-8") as config:
+        config.write(f'\n[app]\nstart = \'"{Path(sys.executable).as_posix()}" -m http.server {{port}} --bind 127.0.0.1\'\nport = 5197\n')
+    (members_app / ".env").write_text("MEMBERS_EMAIL=demo@example.com\nMEMBERS_PASSWORD=wrong\n", encoding="utf-8")
+
+    code, result = _verify(members_app)
+
+    [reason] = result.decision.reasons
+    assert code == 3 and reason.startswith("Could not sign in with the [auth] flow in contexer.toml:")
+    assert "Contexer opened the app at http://127.0.0.1:5197/" in reason
+    assert "`host` and `port` under [app]" in reason and "wrong" not in reason

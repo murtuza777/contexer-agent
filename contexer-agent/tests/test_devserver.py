@@ -296,3 +296,61 @@ def test_the_log_of_an_app_that_did_not_start_is_masked_too(tmp_path: Path, monk
         pass
     assert "seeded the admin account" in info.value.log_tail
     assert API_KEY not in info.value.log_tail and PASSWORD not in info.value.log_tail
+
+
+class _Running:
+    """A process that is still running, as far as the readiness wait can tell."""
+
+    def poll(self) -> None:
+        return None
+
+
+def _answering(monkeypatch: pytest.MonkeyPatch, handler) -> None:
+    from contexer.appserver import devserver
+
+    real = httpx.Client
+    monkeypatch.setattr(devserver.httpx, "Client", lambda **kwargs: real(transport=httpx.MockTransport(handler), **kwargs))
+
+
+def test_the_app_address_does_not_depend_on_which_name_answers_first(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Found on a real app: the first request timed out while the app compiled, ``localhost`` answered next,
+    and the run used ``localhost`` where the run before it used ``127.0.0.1``. The app only let people sign
+    in from one of them, so the same project signed in on one run and not on the next."""
+    asked: list[str] = []
+
+    def slow_first(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.host)
+        if len(asked) == 1:
+            raise httpx.ReadTimeout("still compiling")
+        return httpx.Response(200)
+
+    _answering(monkeypatch, slow_first)
+    server = DevServer(StartPlan(argv=["x"], display="x", port=5199, cwd=tmp_path))
+    server._proc = _Running()  # type: ignore[assignment]
+
+    assert server._wait_until_ready() == "http://127.0.0.1:5199/"
+    assert asked[:2] == ["127.0.0.1", "localhost"]
+
+
+def test_a_project_can_name_the_address_its_app_is_opened_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An app that only accepts sign-in from http://localhost:PORT is opened there when the project says so."""
+    (tmp_path / "package.json").write_text(json.dumps({"scripts": {"dev": "vite"}, "devDependencies": {"vite": "^6"}}), encoding="utf-8")
+
+    plan = plan_start(tmp_path, AppSettings(port=5199, host="localhost"))
+
+    assert plan.url == "http://localhost:5199/"
+    assert plan.argv[-2:] == ["--host", "127.0.0.1"]  # where it listens does not change
+    _answering(monkeypatch, lambda request: httpx.Response(200))
+    server = DevServer(plan)
+    server._proc = _Running()  # type: ignore[assignment]
+    assert server._wait_until_ready() == "http://localhost:5199/"
+
+    configured = plan_start(tmp_path, AppSettings(start="node server.js", port=5198, host="localhost"))
+    assert configured.url == "http://localhost:5198/"
+
+
+def test_an_address_that_is_not_this_machine_is_refused(tmp_path: Path) -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        AppSettings(host="example.com")

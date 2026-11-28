@@ -188,17 +188,17 @@ def test(
     yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask questions; take the likeliest reading and record it."),
     copy: bool = typer.Option(False, "--copy", help="Put the fix prompt on the clipboard."),
     max_tokens: int | None = typer.Option(
-        None, "--max-tokens", min=1, help="The most tokens the agents may use in this run (default: [limits] tokens, else 1,500,000)."
+        None, "--max-tokens", min=1, help="The most tokens the agents may use in this run (default: \\[limits] tokens, else 1,500,000)."
     ),
     no_skills: bool = typer.Option(False, "--no-skills", help="Neither load nor save project skills in this run."),
     allow_remote: bool = typer.Option(
         False, "--allow-remote", help="Test a --url that is not on this machine or a private network."
     ),
     steps: int | None = typer.Option(
-        None, "--steps", min=1, help=f"The most model calls the tester may make (default: [agents.tester] max_steps, else {DEFAULT_MAX_STEPS})."
+        None, "--steps", min=1, help=f"The most model calls the tester may make (default: \\[agents.tester] max_steps, else {DEFAULT_MAX_STEPS})."
     ),
     model: str | None = typer.Option(
-        None, "--model", help="Model id for every agent in this run (default: [agents.<name>] model, else your drafting model)."
+        None, "--model", help="Model id for every agent in this run (default: \\[agents.<name>] model, else your drafting model)."
     ),
     provider: str | None = typer.Option(None, "--provider", help="Provider for --model, e.g. anthropic, azure, openrouter."),
     save: bool = typer.Option(False, "--save", help="Save the confirmed checks as a draft contract in the project."),
@@ -548,6 +548,7 @@ class _Job:
                     budget=self.budget,
                     secrets=secrets,
                     max_steps=self._cap("challenger"),
+                    signed_in=self.state is not None,
                 )
             if challenged.status != "skipped":
                 self._spent("challenger", challenged.steps, challenged.tokens_in, challenged.tokens_out, challenged.cost_usd)
@@ -586,6 +587,20 @@ class _Job:
             self._write_fix_prompt(failures, diagnosis.brief, spec, [w.title for w in result.works])
         elif tested.status == "model_error":
             result.outcome = "could_not_test"  # nothing can be said about an app the tester could not finish testing
+        elif not (result.works or result.explained or result.set_aside or result.unconfirmed):
+            # Seen on a real app: the tester opened an address that was a guess, met "Page not found" and
+            # submitted. "No confirmed bugs" was true and said nothing: not one behaviour had been checked.
+            result.outcome = "could_not_test"
+            nothing = "the tester checked nothing, so nothing is known about the app"
+            if result.tester_error:  # it was stopped (a budget, the step limit): keep why
+                result.tester_error = f"{nothing} ({result.tester_error})"
+            elif result.questions:
+                result.tester_error = (
+                    f"{nothing}. It may not have found the screen the intent is about: name the page or its "
+                    "address in the intent, or answer its question below"
+                )
+            else:
+                result.tester_error = f"{nothing}. Say in the intent where the feature is (the page, or its address) and run it again"
         else:
             result.outcome = "no_bugs"
 

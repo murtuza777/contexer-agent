@@ -203,12 +203,29 @@ class DevServer:
                     except httpx.HTTPError:
                         continue
                     if response.status_code in _READY_STATUSES:
-                        return base if base.endswith("/") else base + "/"
+                        return self._settled(client, base, path)
                 time.sleep(0.5)
         raise DevServerError(
             f"`{self.plan.display}` did not answer on port {self.plan.port} within {self.plan.ready_timeout:.0f}s",
             self.log_tail(),
         )
+
+    def _settled(self, client: httpx.Client, base: str, path: str) -> str:
+        """The address a run uses: the project's own name for the app whenever the app answers there.
+
+        The first request can time out while the app compiles and the other name answer next. Taking
+        whichever answered first gave one project two addresses on two runs, and an app that lets
+        people sign in from one address only then signed in on one run and not on the next.
+        """
+        port = httpx.URL(base).port
+        wanted = f"http://{self.plan.host}:{port}/"
+        if base != wanted:
+            try:
+                if client.get(wanted.rstrip("/") + path).status_code in _READY_STATUSES:
+                    return wanted
+            except httpx.HTTPError:
+                pass
+        return base
 
     def _candidate_bases(self) -> list[str]:
         ports = [self.plan.port]
@@ -216,7 +233,8 @@ class DevServer:
         ports.extend(int(p) for p in announced if int(p) not in ports)
         bases: list[str] = []
         for port in ports:
-            bases.extend([f"http://127.0.0.1:{port}/", f"http://localhost:{port}/"])
+            names = [self.plan.host, *(name for name in ("127.0.0.1", "localhost") if name != self.plan.host)]
+            bases.extend(f"http://{name}:{port}/" for name in names)
         return bases
 
     def _env(self) -> dict[str, str]:

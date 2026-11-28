@@ -196,6 +196,28 @@ environment (CI secrets) or the project's `.env`. They are never written to
 contracts, and typed secrets and password fields are masked in reports and in
 what the coding agent sees.
 
+Three things real projects ran into:
+
+- **The app only lets people sign in from one address.** Many do: a list of
+  trusted origins, an OAuth callback, a cookie set for one host. Contexer
+  opens the app at `http://127.0.0.1` on a free port unless you say otherwise.
+  Give it the address the app expects:
+
+  ```toml
+  [app]
+  host = "localhost"   # or "127.0.0.1", the default
+  port = 5173
+  ```
+
+  A sign-in that fails says where the app was opened and what the page said.
+- **Commit `contexer.toml`.** The contracts are in git; without the file next
+  to them, a teammate or the CI gate replays signed-in checks signed out. The
+  test account's email and password stay in `.env` or in CI secrets.
+- **A check about the sign-in page itself needs `"login": false`.** With
+  `[auth]`, a check starts signed in, and most apps send a signed-in browser
+  away from their sign-in page. A failed check says when the app moved the
+  browser before the check did anything, and which of the two this is.
+
 ## Gate merges in CI
 
 ```yaml
