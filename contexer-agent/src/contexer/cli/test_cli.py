@@ -548,6 +548,7 @@ class _Job:
                     budget=self.budget,
                     secrets=secrets,
                     max_steps=self._cap("challenger"),
+                    signed_in=self.state is not None,
                 )
             if challenged.status != "skipped":
                 self._spent("challenger", challenged.steps, challenged.tokens_in, challenged.tokens_out, challenged.cost_usd)

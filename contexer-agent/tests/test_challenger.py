@@ -122,3 +122,21 @@ async def test_the_challenger_takes_the_step_cap_it_is_given(tmp_path: Path) -> 
     await challenge([REAL], INTENT, model, run_dir=tmp_path, max_steps=2)
     start = json.loads((tmp_path / "agents" / "challenger.jsonl").read_text(encoding="utf-8").splitlines()[0])
     assert start["max_steps"] == 2
+
+
+async def test_the_challenger_is_told_when_the_steps_started_signed_in(tmp_path: Path) -> None:
+    """Found on a real app: a reproduced bug in the signed-in area was set aside because "the steps never
+    signed in". They did not need to: with [auth] the browser starts signed in, and nobody had said so."""
+    model = ScriptedChatModel(submit(verdicts=[]))
+    await challenge([REAL], INTENT, model, run_dir=tmp_path, signed_in=True)
+    task = model.seen[0][1].content
+    assert "already signed in" in task and "not among the steps" in task
+
+    signed_out = Confirmed(finding=REAL.finding, check=REAL.check.model_copy(update={"login": False}), criterion_id="x", result=REAL.result)
+    quiet = ScriptedChatModel(submit(verdicts=[]))
+    await challenge([signed_out], INTENT, quiet, run_dir=tmp_path, signed_in=True)
+    assert "already signed in" not in quiet.seen[0][1].content  # this one ran as a visitor
+
+    plain = ScriptedChatModel(submit(verdicts=[]))
+    await challenge([REAL], INTENT, plain, run_dir=tmp_path)
+    assert "already signed in" not in plain.seen[0][1].content  # a project with no sign-in
