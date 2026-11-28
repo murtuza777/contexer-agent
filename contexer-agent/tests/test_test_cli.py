@@ -274,6 +274,14 @@ def test_the_command_is_listed_in_the_help() -> None:
         assert option in usage
 
 
+def test_the_help_names_the_contexer_toml_sections_it_points_at() -> None:
+    """Seen in a terminal: "(default:  tokens, else 1,500,000)". The section name in square brackets was
+    read as markup and dropped, so the help pointed at nothing."""
+    usage = _plain(_run("--help").output)
+    for section in ("[limits]", "[agents.tester]", "[agents.<name>]"):
+        assert section in usage
+
+
 # -- Phase 2: the intent, the fix prompt, --again and --correct ---------------------
 
 DIAGNOSIS = [
