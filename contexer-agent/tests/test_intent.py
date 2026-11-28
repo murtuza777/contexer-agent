@@ -378,3 +378,19 @@ async def test_an_address_the_goal_or_the_page_gives_is_not_a_guess(tmp_path: Pa
     # A page that shows no address at all (one screen, no links) gives nothing to judge a guess by.
     alone = ScriptedChatModel(submit(behaviours=["x"], checks=[_check("helper", "h", GUESSED)]))
     assert len((await run_intent("Readings", alone, run_dir=tmp_path, ui_snapshot='- heading "Hi"')).checks) == 1 and len(alone.seen) == 1
+
+
+async def test_the_send_back_names_the_pages_links_and_a_fix_that_goes_nowhere_is_said(tmp_path: Path) -> None:
+    """Found in the next live run: sent back for its guessed address, the model dropped the step and
+    opened nothing, so the check looked for the Readings heading on the home page and the coding agent
+    edited six files trying to put it there."""
+    nowhere = {"steps": [], "expect": GUESSED["expect"]}
+    model = ScriptedChatModel(
+        submit(behaviours=["The helper text shows"], checks=[_check("helper", "Helper text shows", GUESSED)]),
+        submit(checks=[_check("helper", "Helper text shows", nowhere)]),
+    )
+    result = await run_intent("On the Readings page show a helper text", model, run_dir=tmp_path, ui_snapshot=PAGE_WITH_LINKS)
+
+    assert '"Readings" is at /app/vitals' in model.seen[1][1].content  # the link by its name, with its address
+    [warning] = [a for a in result.spec.assumptions if "helper" in a]
+    assert "opens no page" in warning and "the page the app shows first" in warning

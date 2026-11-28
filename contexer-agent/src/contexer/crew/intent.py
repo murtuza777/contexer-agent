@@ -162,7 +162,7 @@ async def run_intent(
     guessed = {c.id: (c, _guessed_address(c.check, known)) for c in valid if known and _guessed_address(c.check, known)}
     valid = [c for c in valid if c.id not in guessed]
     invalid += [
-        (check_id, check.check.model_dump(mode="json", exclude_none=True), _why_a_guess(address, known))
+        (check_id, check.check.model_dump(mode="json", exclude_none=True), _why_a_guess(address, known, ui_snapshot))
         for check_id, (check, address) in guessed.items()
     ]
     if invalid:
@@ -192,6 +192,13 @@ async def run_intent(
             f"The check '{c.id}' opens {address}, which is a guess: neither the goal nor the app's page gave that address."
             for c in valid
             if c.id in guessed and (address := _guessed_address(c.check, known))
+        ]
+        # Sent back for its address, the model may drop the step and open nothing at all. Seen live: the check
+        # then looked for the page's heading on the home page, and the coding agent edited six files to put it there.
+        still_guessed += [
+            f"The check '{c.id}' opens no page and follows no link, so it runs on the page the app shows first."
+            for c in valid
+            if c.id in guessed and not any(step.action in ("goto", "click") for step in c.check.steps)
         ]
         if still_guessed:
             result.spec = result.spec.model_copy(update={"assumptions": _merged(result.spec.assumptions, still_guessed)})
@@ -292,7 +299,18 @@ def _guessed_address(check: Check, known: set[str]) -> str:
     return ""
 
 
-def _why_a_guess(address: str, known: set[str]) -> str:
+_LINK_ON_PAGE = re.compile(r'link "([^"]+)":?\s*\n\s*-\s*/url:\s*(\S+)')
+
+
+def _why_a_guess(address: str, known: set[str], ui_snapshot: str = "") -> str:
+    links = list(dict.fromkeys(f'"{name}" is at {_path(where)}' for name, where in _LINK_ON_PAGE.findall(ui_snapshot)))[:15]
+    if links:
+        return (
+            f"it opens {address}, which is a guess: neither the goal nor the app's page gave that address. The page "
+            f"has these links: {'; '.join(links)}. If one of them is the page the goal means, the check must begin "
+            "with a goto to that address. A check with no step runs on the page the app shows first, which is "
+            "not that page. Keep the guessed address only if the page does not exist yet and the goal is to add it"
+        )
     shown = ", ".join(sorted(known)[:12])
     return (
         f"it opens {address}, which is a guess: neither the goal nor the app's page gave that address. The addresses "
