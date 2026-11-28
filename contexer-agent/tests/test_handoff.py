@@ -197,3 +197,29 @@ def test_long_goals_are_cut_at_a_word_boundary() -> None:
     subject = _shorten(goal, 72)
     assert len(subject) <= 72 and subject.endswith("count…")
     assert _shorten("short goal", 72) == "short goal"
+
+
+async def test_a_contexer_toml_that_is_not_in_git_is_said_at_the_hand_off(repo: Path) -> None:
+    """Found on a real project: the pull request carried the contract and not the ``contexer.toml`` whose
+    sign-in its checks need, so the next clone replayed them signed out and every one failed."""
+    (repo / "contexer.toml").write_text("[app]\nready_timeout = 60\n", encoding="utf-8")  # written, never committed
+    plan = plan_handoff(repo)
+    outcome, contract = await _run(repo, [{"app.js": GOOD_JS}])
+
+    handoff = hand_off(plan, outcome, contract, client_factory=FakeGitHub().factory)
+
+    assert handoff is not None and handoff.is_pull_request
+    assert "contexer.toml is not in git" in handoff.note and "commit it" in handoff.note
+    assert "contexer.toml" not in git(repo, "show", "--name-only", "--format=", "HEAD")  # said, not committed for them
+
+
+async def test_a_committed_contexer_toml_needs_no_note(repo: Path) -> None:
+    (repo / "contexer.toml").write_text("[app]\nready_timeout = 60\n", encoding="utf-8")
+    git(repo, "add", "contexer.toml")
+    git(repo, "commit", "--quiet", "-m", "how the app is started")
+    plan = plan_handoff(repo)
+    outcome, contract = await _run(repo, [{"app.js": GOOD_JS}])
+
+    handoff = hand_off(plan, outcome, contract, client_factory=FakeGitHub().factory)
+
+    assert handoff is not None and "contexer.toml" not in handoff.note

@@ -141,7 +141,14 @@ def hand_off(
         if _git(plan.root, "check-ignore", "--quiet", contract_file) is None:
             paths.append(contract_file)
         else:
-            note = f"{contract_file} is ignored by git, so the contract is not in the pull request. "
+            note += f"{contract_file} is ignored by git, so the contract is not in the pull request. "
+    config_file = (prefix / "contexer.toml").as_posix()
+    if (plan.root / config_file).is_file() and _git(plan.root, "ls-files", "--error-unmatch", "--", config_file) is None:
+        # Seen on a real project: the contract was in the pull request and the sign-in its checks need was not.
+        note += (
+            f"{config_file} is not in git, so a teammate or the CI gate replays these checks without the way this "
+            "project starts and signs in to its app: commit it (test credentials stay in .env or in CI secrets). "
+        )
 
     branch = _free_branch(plan, f"contexer/{contract.id}")
     _git_or_fail(plan.root, *quiet, "switch", "--quiet", "-c", branch)
