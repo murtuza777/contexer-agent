@@ -127,6 +127,21 @@ def test_the_clean_app_reports_no_confirmed_bugs_with_exit_code_0(demo: Path, sc
     assert json.loads((_run_folder(demo) / "result.json").read_text(encoding="utf-8"))["outcome"] == "no_bugs"
 
 
+def test_a_tester_that_checked_nothing_is_not_a_clean_result(demo: Path, scripted: Any) -> None:
+    """Found on a real app: the tester opened an address that was a guess, saw "Page not found", and
+    submitted a question. Nothing had been checked, and the run said "No confirmed bugs" and exited 0."""
+    scripted(submit(summary="The page was not found.", questions=["Should /vitals be available? It shows Page not found."]))
+
+    result = _run(INTENT, "--dir", str(demo))
+
+    out = _plain(result.output)
+    assert result.exit_code == 2, result.output
+    assert "No confirmed bugs" not in out
+    assert "Could not test" in out and "checked nothing" in out
+    assert "Should /vitals be available?" in out  # what the tester asked is still shown
+    assert json.loads((_run_folder(demo) / "result.json").read_text(encoding="utf-8"))["outcome"] == "could_not_test"
+
+
 def test_a_finding_the_replay_does_not_reproduce_is_counted_and_never_shown(
     demo: Path, scripted: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -440,7 +455,7 @@ def test_correct_records_the_correction_and_tests_again_with_it(demo: Path, scri
     )
     result = _run("--correct", "A completed task is struck through", "--dir", str(demo))
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 2, result.output  # the scripted tester checks nothing
     store = IntentStore(demo)
     spec = store.latest()
     assert spec is not None and spec.goal == INTENT
@@ -482,7 +497,7 @@ def test_a_question_is_asked_once_and_the_answer_becomes_part_of_the_intent(
 
     result = _run(INTENT, "--dir", str(demo))
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 2, result.output
     assert len(asked) == 1 and "Should deleting ask first?" in asked[0]
     assert "Delete at once" in asked[0] and "Ask before deleting" in asked[0]  # both readings are shown
     assert len(model.seen["intent"]) == 2  # once to ask, once with the answer; never a second round of questions
@@ -504,7 +519,7 @@ def test_yes_never_asks_and_records_the_assumption(demo: Path, scripted: Any, mo
 
     result = _run(INTENT, "--dir", str(demo), "--yes")
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 2, result.output
     assert len(model.seen["intent"]) == 1
     spec = IntentStore(demo).latest()
     assert spec is not None and spec.corrections == []
@@ -537,19 +552,19 @@ def test_a_run_saves_what_the_tester_learned_and_the_next_run_is_given_it(tmp_pa
 
     first = scripted(submit(summary="Works.", skills=[learned]))
     result = _run(intent, "--dir", str(project), "--yes")
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 2, result.output
     assert "1 skill saved" in _plain(result.output)
     assert SkillStore(project).load("add-a-task").body == "Fill the field, click Add."
 
     second = scripted(submit(summary="Works."))
-    assert _run(intent, "--dir", str(project), "--yes").exit_code == 0
+    assert _run(intent, "--dir", str(project), "--yes").exit_code == 2
     assert "How to add tasks to the list" in _tester_task(second)
     assert "How to add tasks to the list" not in _tester_task(first)
 
     # With the skills folder deleted, a run is exactly a first run.
     shutil.rmtree(project / ".contexer" / "skills")
     third = scripted(submit(summary="Works."))
-    assert _run(intent, "--dir", str(project), "--yes").exit_code == 0
+    assert _run(intent, "--dir", str(project), "--yes").exit_code == 2
     assert _tester_task(third) == _tester_task(first)
 
 
@@ -563,7 +578,7 @@ def test_a_proposed_skill_with_the_test_accounts_password_is_rejected_not_saved(
     result = _run(MEMBERS_INTENT, "--dir", str(project), "--yes")
 
     out = _plain(result.output)
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 2, result.output
     assert [s.name for s in SkillStore(project).list()] == ["projects"]
     assert "1 skill saved" in out and "1 skill rejected" in out and "secret" in out
     assert "correct-horse" not in result.output
@@ -628,7 +643,7 @@ def test_the_token_budget_stops_the_agents_and_the_result_says_who_used_what(dem
     result = _run(INTENT, "--dir", str(demo), "--max-tokens", "25")  # one Intent call (15), one Tester call (15)
 
     out = _plain(result.output)
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 2, result.output
     assert "stopped at the token budget" in out
     assert len(model.seen["intent"]) == 1 and len(model.seen["tester"]) == 1 and "diagnoser" not in model.seen
     data = json.loads((_run_folder(demo) / "result.json").read_text(encoding="utf-8"))
@@ -705,13 +720,13 @@ def test_no_skills_neither_loads_nor_saves_any(demo: Path, scripted: Any) -> Non
     (demo / "app.js").write_text(fixed_app_js(), encoding="utf-8")
     learned = {"name": "add-a-task", "description": "How to add tasks to the list", "body": "Fill the field, click Add."}
     scripted(submit(summary="Works.", skills=[learned]))
-    assert _run(INTENT, "--dir", str(demo), "--yes").exit_code == 0
+    assert _run(INTENT, "--dir", str(demo), "--yes").exit_code == 2
     assert [s.name for s in SkillStore(demo).list()] == ["add-a-task"]
 
     model = scripted(submit(summary="Works.", skills=[{**learned, "name": "second"}]))
     result = _run(INTENT, "--dir", str(demo), "--yes", "--no-skills")
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 2, result.output
     assert "How to add tasks to the list" not in model.seen["tester"][0][1].content
     assert [s.name for s in SkillStore(demo).list()] == ["add-a-task"]
     assert "skill saved" not in _plain(result.output) and "skills saved" not in _plain(result.output)

@@ -281,3 +281,20 @@ async def test_a_check_that_moved_by_its_own_click_is_not_called_a_redirect(memb
         [result] = await CheckRunner(action_timeout=2.0).run(server.url, [("signs-in", signs_in)])
 
     assert not result.passed and result.redirect == "" and "sent the browser" not in result.summary()
+
+
+def test_a_refused_sign_in_on_a_started_app_says_where_the_app_was_opened(members_app: Path) -> None:
+    """Found on a real app: it refused the sign-in because of the address it was opened at, and the only
+    advice was to check the password."""
+    import sys
+
+    with (members_app / "contexer.toml").open("a", encoding="utf-8") as config:
+        config.write(f'\n[app]\nstart = \'"{Path(sys.executable).as_posix()}" -m http.server {{port}} --bind 127.0.0.1\'\nport = 5197\n')
+    (members_app / ".env").write_text("MEMBERS_EMAIL=demo@example.com\nMEMBERS_PASSWORD=wrong\n", encoding="utf-8")
+
+    code, result = _verify(members_app)
+
+    [reason] = result.decision.reasons
+    assert code == 3 and reason.startswith("Could not sign in with the [auth] flow in contexer.toml:")
+    assert "Contexer opened the app at http://127.0.0.1:5197/" in reason
+    assert "`host` and `port` under [app]" in reason and "wrong" not in reason

@@ -586,6 +586,20 @@ class _Job:
             self._write_fix_prompt(failures, diagnosis.brief, spec, [w.title for w in result.works])
         elif tested.status == "model_error":
             result.outcome = "could_not_test"  # nothing can be said about an app the tester could not finish testing
+        elif not (result.works or result.explained or result.set_aside or result.unconfirmed):
+            # Seen on a real app: the tester opened an address that was a guess, met "Page not found" and
+            # submitted. "No confirmed bugs" was true and said nothing: not one behaviour had been checked.
+            result.outcome = "could_not_test"
+            nothing = "the tester checked nothing, so nothing is known about the app"
+            if result.tester_error:  # it was stopped (a budget, the step limit): keep why
+                result.tester_error = f"{nothing} ({result.tester_error})"
+            elif result.questions:
+                result.tester_error = (
+                    f"{nothing}. It may not have found the screen the intent is about: name the page or its "
+                    "address in the intent, or answer its question below"
+                )
+            else:
+                result.tester_error = f"{nothing}. Say in the intent where the feature is (the page, or its address) and run it again"
         else:
             result.outcome = "no_bugs"
 

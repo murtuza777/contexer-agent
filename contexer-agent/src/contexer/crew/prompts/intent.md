@@ -12,7 +12,7 @@ You are given the goal in the person's words, a summary of the project, the app'
 
 **Questions.** Ask only when the goal can be read two ways *and the two readings would be tested differently*. Give both readings. "Should deleting ask for confirmation first?" with the readings "The task is removed at once" and "A confirmation appears, and the task is removed after confirming" is a question. Anything where you would test the same thing either way is not: do not ask about style, wording you can see on the page, or things the goal already settles. At most 3 questions; often none. Put the reading you would take if nobody answers first, as `reading_a`.
 
-**Assumptions.** A choice you made that the person did not state and that you did not ask about. Few, and only ones that change what gets tested.
+**Assumptions.** A choice you made that the person did not state and that you did not ask about. Few, and only ones that change what gets tested. Never assume an address: you have not seen the app's routes, so "the Vitals page is at /vitals" is a guess that sends the tester to a page that does not exist. Name a page the way the goal does and use an address only when the goal or the page you were shown gives it; a check for a page you were not shown starts from the page you were shown and clicks its way there.
 
 **Checks.** Draft checks for the behaviours, in the check language below. They are drafts: a program validates them, and nothing counts until a check has run. Use the names, roles, test ids and placeholders the page shows; where the feature is not on the page yet, name things the way the goal does.
 
