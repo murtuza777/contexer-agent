@@ -267,7 +267,7 @@ def _fix_task(invalid: list[tuple[str, dict[str, Any], str]]) -> str:
 
 
 _ADDRESS_IN_TEXT = re.compile(r"(?<![\w.:])/[A-Za-z0-9_\-./~%]*")
-_ADDRESS_ON_PAGE = re.compile(r"/url:\s*(\S+)")
+_ADDRESS_ON_PAGE = re.compile(r"(?:/url|Page address):\s*(\S+)")
 
 
 def _path(address: str) -> str:

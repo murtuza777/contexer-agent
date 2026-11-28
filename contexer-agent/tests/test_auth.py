@@ -298,3 +298,21 @@ def test_a_refused_sign_in_on_a_started_app_says_where_the_app_was_opened(member
     assert code == 3 and reason.startswith("Could not sign in with the [auth] flow in contexer.toml:")
     assert "Contexer opened the app at http://127.0.0.1:5197/" in reason
     assert "`host` and `port` under [app]" in reason and "wrong" not in reason
+
+
+async def test_the_page_checks_are_drafted_from_is_where_sign_in_lands(members_app: Path) -> None:
+    """Found on a real app: its "/" is a public landing page even for a signed-in person, and the signed-in
+    app is at /app. Checks were drafted from the landing page, so the model never saw the app's own menu
+    and wrote a check that clicked "Create a free account"."""
+    from contexer.appserver import open_app
+    from contexer.evidence import RunDir
+    from contexer.gate.session import VerificationSession
+
+    (members_app / ".env").write_text("MEMBERS_EMAIL=demo@example.com\nMEMBERS_PASSWORD=correct-horse\n", encoding="utf-8")
+    session = VerificationSession(members_app, RunDir.create(members_app))
+    with open_app(members_app) as running:
+        seen = await session.observe(running)
+
+    assert seen.success and 'heading "Dashboard"' in seen.ui_snapshot
+    first = seen.ui_snapshot.splitlines()[0]
+    assert first.startswith("Page address: /index.html") and "signed in" in first and "goto" in first

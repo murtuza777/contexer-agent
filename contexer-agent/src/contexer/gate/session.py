@@ -7,6 +7,7 @@ import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 from contexer import __version__
 from contexer.appserver import RunningApp
@@ -109,8 +110,25 @@ class VerificationSession:
             kwargs["storage_state"] = state
         if app.kind == "dev":
             kwargs["timeout"] = DEV_SERVER_LOAD_TIMEOUT
-        self.load = await self.observer.observe(app.url, **kwargs)
+        home = self._signed_in_home(app) if state is not None else ""
+        self.load = await self.observer.observe(urljoin(app.url, home) if home else app.url, **kwargs)
+        if home and self.load.ui_snapshot:
+            # Seen on a real app: "/" was a public landing page even signed in, checks were drafted from
+            # it, and the model never saw the app's own menu. The page shown is where sign-in lands, and
+            # the drafting model is told its address, because a check still starts at "/".
+            self.load.ui_snapshot = (
+                f"Page address: {home} (where the app puts a person who has signed in; a check starts at /, so a "
+                f"check about this page begins with a goto to {home})\n" + self.load.ui_snapshot
+            )
         return self.load
+
+    def _signed_in_home(self, app: RunningApp) -> str:
+        """The path sign-in ended on, when it is on the app and is not the page the app opens anyway."""
+        landed = urlsplit(getattr(self.verifier.runner, "signed_in_url", "") or "")
+        base = urlsplit(app.url)
+        if not landed.path or landed.netloc != base.netloc or landed.path.rstrip("/") == base.path.rstrip("/"):
+            return ""
+        return landed.path
 
     def reset_before_each(self, app: RunningApp) -> Callable[[], Awaitable[str | None]] | None:
         """The project's ``[app] reset`` as a callable to run before each check, or None when it has none."""

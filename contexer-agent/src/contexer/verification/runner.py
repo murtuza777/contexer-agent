@@ -110,6 +110,7 @@ class CheckRunner:
         replay_failed: bool = True,
     ) -> None:
         self.replay_failed = replay_failed
+        self.signed_in_url = ""
         self.headless = headless
         self.navigation_timeout = navigation_timeout
         self.action_timeout = action_timeout
@@ -235,6 +236,8 @@ class CheckRunner:
                                 except Exception as exc:
                                     logger.debug("Sign-in screenshot skipped: %s", exc)
                         raise SignInError(redact("; ".join(problem), _typed_values(flow)))
+                    # Where the app put the person it just signed in: the page checks are drafted from.
+                    self.signed_in_url = page.url if page is not None else ""
                     return cast(dict[str, Any], await context.storage_state())
                 finally:
                     await context.close()
