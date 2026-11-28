@@ -62,6 +62,10 @@ The entries marked *field test* come from running Contexer on a real app with a 
 - **The app's address no longer depends on which name answers first** (*field test*). When the first
   request timed out while the app compiled, `localhost` answered next and that run used `localhost`
   where the run before used `127.0.0.1`: the same project signed in on one run and not on the next.
+- **OpenCode is started without its language servers** (*field test*). After its first edit OpenCode
+  waited 45 seconds for a TypeScript server, then began downloading and building an ESLint server and
+  never came back: a one-line change used the whole 15-minute turn, twice. If you set `lsp` in your
+  OpenCode config, or `OPENCODE_DISABLE_LSP_DOWNLOAD`, your value is kept.
 - **The tester sees the browser's own "Please fill out this field"** (*field test*). That bubble is not part
   of the page, so a form the browser refused was reported as "accepted with no message". A failed
   `expect` now says the browser did not submit the form, and which field said what.

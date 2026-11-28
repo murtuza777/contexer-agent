@@ -540,6 +540,11 @@ A finding is **advice, not a verdict**: some data is meant to be public,
 and only you know. It never changes pass or fail. It only sends `GET`
 requests, to the app's own address.
 
+Tried on a real app (HealthCare.Ai, 2026-11-28): one signed-in page made 5
+API reads; 4 refused a visitor, 1 was public anyway, and none leaked. On a
+fixture app with one endpoint that forgets to check, it finds that endpoint
+and not the two beside it.
+
 **What it does not do yet.** It cannot see one signed-in user reading
 *another* user's data, which is the more common leak. That needs a second
 test account and is the next step. The building block is there: a check can
@@ -585,6 +590,8 @@ need.
 **OpenCode on Azure** as the coding agent: OpenCode's built-in `azure`
 provider, pointed at the endpoint without the trailing `/v1`, then
 `contexer run ... --agent opencode --model azure/<deployment>`.
+Contexer starts OpenCode without its language servers: in a live run they
+made a one-line change take a whole 15-minute turn.
 
 **Small models, honestly.** The design is meant to help them: the checks,
 not the model, decide when work is done, and the repair prompt says exactly
