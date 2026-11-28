@@ -1250,6 +1250,19 @@ an agent a person is already using calls Contexer (not built).
   agents are not told the step exists, so only a hand-written check uses
   it; a second account in `[auth]`; the prober that replays one account's
   recorded reads as the other; the fixture app and its evaluation.
+- **Second part built 2026-11-28, as a signed-out probe** (the owner asked
+  for the recommended option): `contexer verify --probe`, in
+  `verification/access.py` (not `crew/`: no model takes part). It records
+  the JSON `GET` reads of the pages the signed-in checks open, leaves out
+  what a visitor's page reads anyway, asks for the rest with no session and
+  reports a read that gives a visitor the signed-in account's data. Advice
+  only: `access.json` in the run folder and a section in the terminal; the
+  verdict and the exit code do not change. Its fixture has one endpoint
+  that checks the session, one that does not and one that is public
+  (`tests/test_access_probe.py`). Open: two accounts (one user reading
+  another's data, the commoner leak); the findings in the MCP result, the
+  repair prompt, the report and `contexer run`; anything but `GET`; a
+  measured false-alarm rate on real apps.
 
 ---
 

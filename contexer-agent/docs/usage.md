@@ -218,6 +218,23 @@ Three things real projects ran into:
   away from their sign-in page. A failed check says when the app moved the
   browser before the check did anything, and which of the two this is.
 
+## Ask the API as a visitor
+
+```bash
+contexer verify --all --probe
+```
+
+A check on one signed-in account cannot see an API that answers anyone.
+With `--probe`, after the checks, Contexer records what the signed-in pages
+read from the app's own API, and asks for each read again with no session.
+A read that gives a visitor the signed-in account's data is listed under
+**Access**, with the request, and saved as `access.json` in the run folder.
+
+It needs `[auth]`, uses no model, sends only `GET` requests to the app's own
+address, and is advice: the verdict and the exit code do not change, because
+some data is public on purpose. It does not see one account reading
+another account's data.
+
 ## Gate merges in CI
 
 ```yaml

@@ -4,6 +4,7 @@
 
 | Document | Covers |
 | --- | --- |
+| [The whole thing in one read](guide.md) | For someone new: what it is, how to use it, how it works inside, system design, what was measured and where it is weak |
 | [Try it yourself](try-it.md) | Install, set up and use Contexer on your app, step by step |
 | [Using Contexer](usage.md) | Install notes, your own key, pull requests, apps behind a login, the merge gate in CI, the issue workflow |
 | [Status](status.md) | What works today, the live runs, what was measured, what is not proven, what is next |

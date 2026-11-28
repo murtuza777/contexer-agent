@@ -20,6 +20,15 @@ The entries marked *field test* come from running Contexer on a real app with a 
   names, token counts, times and costs `trace.jsonl` holds. No prompt, reply or page text is sent, a
   project's `.env` cannot switch it on, and a collector that fails does not fail the run. OTLP over
   HTTP as JSON; nothing new to install. Not yet tried against a real collector (`OBS-4`).
+- **`contexer verify --probe` asks the app's API as a signed-out visitor.** A browser check on one
+  signed-in account cannot see an API that answers anyone. The probe records what the signed-in pages
+  read from the app's own API (`GET`, JSON), leaves out what a visitor's page reads anyway, and asks for
+  the rest with no session. A read that gives a visitor the signed-in account's data is listed with the
+  request that proves it, and written to `access.json`. No model; advice only, the verdict does not
+  change. It cannot see one account reading another's data: that needs a second account (second part of
+  `AGT-4`).
+- **[docs/guide.md](docs/guide.md)**: Contexer in one read for someone new to it. Use, internals, system
+  design, what was measured and the known gaps.
 - **A check can ask the app over HTTP.** A `request` step (`"GET /api/notes"`) is sent with the session
   the check has, and two new expectations read the answer: `status` and `body`. A browser check on one
   account cannot see that an API answers someone it should refuse; this can. The step takes a method
