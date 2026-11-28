@@ -2,8 +2,19 @@
 
 ## Unreleased
 
+The entries marked *field test* come from running Contexer on a real app with a sign-in
+(HealthCare.Ai) the way a new user would.
+
 ### Added
 
+- **`[app] host` names the address the app is opened at** (*field test*). An app that only lets
+  people sign in from `http://localhost:5173` could not be signed in to: Contexer opened it at
+  `127.0.0.1`. `host = "localhost"` with `port` gives it the address it expects. A sign-in that fails
+  now says where the app was opened.
+- **A failed check says when the app sent the browser somewhere else** (*field test*). A clone with
+  no `[auth]` ended every signed-in check on the sign-in page, and a check of the sign-in form started
+  signed in and was sent to the app. The result records the move ("from /app to /login", paths only)
+  and says which of the two it is.
 - **A run's trace can go to an OpenTelemetry collector.** With `OTEL_EXPORTER_OTLP_ENDPOINT` set in your
   environment, `contexer run` sends one trace at its end: a span per model call and tool call with the
   names, token counts, times and costs `trace.jsonl` holds. No prompt, reply or page text is sent, a
@@ -18,6 +29,11 @@
 
 ### Changed
 
+- **`contexer test` exits 2 when the tester checked nothing** (*field test*). The tester opened an
+  address that was a guess, saw "Page not found" and submitted a question; the run said "No
+  confirmed bugs" and exited 0 with not one behaviour checked. That is now "Could not test". A script
+  that read exit 0 from such a run as a pass will see 2. The tester is told to reach a screen
+  through the app's own navigation, and the intent agent not to assume an address.
 - The front page of the repository is shorter and leads with the two ways to use Contexer: inside the
   coding agent you already work in, or driving one. The how-to sections moved to
   [docs/usage.md](docs/usage.md) and the status with its live runs to [docs/status.md](docs/status.md),
@@ -29,6 +45,11 @@
 
 ### Fixed
 
+- **The app's address no longer depends on which name answers first** (*field test*). When the first
+  request timed out while the app compiled, `localhost` answered next and that run used `localhost`
+  where the run before used `127.0.0.1`: the same project signed in on one run and not on the next.
+- `contexer test --help` names the `contexer.toml` sections it points at. They were read as markup
+  and dropped: "(default:  tokens, else 1,500,000)".
 - `contexer issue build` refusing a dollar limit it cannot keep no longer tells you to use
   `--max-usd`, an option that command does not have. It names `max_usd` under `[agents]` in
   `contexer.toml`.

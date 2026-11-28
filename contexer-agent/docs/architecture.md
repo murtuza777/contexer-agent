@@ -1750,6 +1750,7 @@ and prints the fix under each problem.
 | --- | --- | --- |
 | `[app] start` | from `package.json` | Start command; `{port}` is replaced |
 | `[app] port` | a free port | Fixed port |
+| `[app] host` | `127.0.0.1` | The name the browser opens the app at: `127.0.0.1` or `localhost`. Where the app listens does not change |
 | `[app] ready_path` | `/` | Path probed for readiness |
 | `[app] ready_timeout` | 120 | Seconds to wait for readiness |
 | `[app] install` | `true` | Install dependencies from the lockfile when missing or changed |
