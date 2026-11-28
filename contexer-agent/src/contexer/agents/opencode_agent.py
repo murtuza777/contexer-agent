@@ -173,6 +173,12 @@ def opencode_env() -> dict[str, str]:
         rules[pattern] = "deny"  # last, because the last rule that matches wins
     permission["edit"] = rules
     config["permission"] = permission
+    # No language servers, unless the person asked for them. Seen in a live run: after its first edit
+    # OpenCode waited 45 seconds for a TypeScript server, then began downloading and building an ESLint
+    # server and never came back, so a one-line change took the whole turn. The work is proven in a
+    # browser; the editor's diagnostics are not needed for that.
+    config.setdefault("lsp", False)
+    env.setdefault("OPENCODE_DISABLE_LSP_DOWNLOAD", "true")
     env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
     return env
 
