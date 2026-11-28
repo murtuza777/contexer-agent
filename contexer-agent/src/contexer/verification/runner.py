@@ -269,7 +269,7 @@ class CheckRunner:
         try:
             if tracing:
                 await context.tracing.start(screenshots=True, snapshots=True)
-            result, page = await self._exercise(context, url, criterion_id, check)
+            result, page = await self._exercise(context, url, criterion_id, check, signed_in=signed_in)
             if artifacts_dir is not None:
                 await self._capture_evidence(context, page, result, artifacts_dir, tracing)
             return result
@@ -309,8 +309,12 @@ class CheckRunner:
         criterion_id: str,
         check: Check,
         stay_on_app: bool = True,
+        signed_in: bool | None = None,
     ) -> tuple[CheckResult, Page | None]:
         started = time.monotonic()
+        page: Page | None = None
+        opened = ""  # the page the check last opened itself
+        acted = False  # whether a step has done something on that page since
         page_errors: list[str] = []
         console_errors: list[str] = []
         # Expanded ${NAME} values; masked in everything the result records.
@@ -325,6 +329,7 @@ class CheckRunner:
             ui_at_failure: str | None = None,
             blocked: bool | None = None,
         ) -> CheckResult:
+            moved = ("", "") if passed or page is None or acted else _redirect(opened, page.url, url, check, signed_in)
             return CheckResult(
                 criterion_id=criterion_id,
                 passed=passed,
@@ -332,6 +337,8 @@ class CheckRunner:
                 failed_step=failed_step,
                 blocked=ui_at_failure is not None if blocked is None else blocked,
                 ui_at_failure=ui_at_failure or "",
+                redirect=moved[0],
+                redirect_advice=moved[1],
                 page_errors=list(page_errors),
                 console_errors=list(console_errors),
                 dialogs=list(dialogs),
@@ -350,7 +357,6 @@ class CheckRunner:
             return finish(False, failed_step=f"secret(s) not set: {', '.join(missing)} (set them in the environment or .env)"), None
         secret_values.extend(os.environ[name] for name in check.secrets())
 
-        page: Page | None = None
         try:
             page = await context.new_page()
             page.on("pageerror", lambda exc: page_errors.append(str(exc)))
@@ -394,6 +400,7 @@ class CheckRunner:
                     return finish(False, failed_step=f"step {n} '{step.describe()}' (the page left the app for {elsewhere}; a check stays on the app under test)"), page
                 try:
                     await self._perform(page, step, url)
+                    opened, acted = (step.value or "", False) if step.action == "goto" else (opened, True)
                 except Exception as exc:
                     failed = f"step {n} '{step.describe()}' ({_short(exc)})"
                     if step.target is None:
@@ -726,6 +733,33 @@ def _plain_address(base_url: str, value: str) -> str:
     if "@" in urlsplit(address).netloc:
         raise ValueError("a goto address may not contain a user name")
     return address
+
+
+def _redirect(opened: str, now: str, base_url: str, check: Check, signed_in: bool | None) -> tuple[str, str]:
+    """What to record when a failed check is no longer on the page it opened and no step moved it.
+
+    Seen on a real project in both directions: a clone with no ``[auth]`` whose signed-in checks all
+    ended on the sign-in page, and a contract about the sign-in form, written before the project had
+    ``[auth]``, whose checks then started signed in and were sent to the app. Only paths are kept:
+    a query can carry a token.
+    """
+    if not opened:
+        return "", ""
+    asked, landed = urlsplit(urljoin(base_url, opened)), urlsplit(now)
+    if asked.netloc != landed.netloc or (asked.path.rstrip("/") or "/") == (landed.path.rstrip("/") or "/"):
+        return "", ""
+    advice = ""
+    if check.login is None and signed_in is False:
+        advice = (
+            "it ran signed out because contexer.toml has no [auth] section: if the page needs a signed-in "
+            "user, add [auth] with a test account"
+        )
+    elif check.login is None and signed_in:
+        advice = (
+            "it started signed in with the [auth] account: if the check is about a signed-out visitor, "
+            'give it "login": false and approve it again'
+        )
+    return f"from {asked.path or '/'} to {landed.path or '/'}", advice
 
 
 def _left_app(page_url: str, base_url: str) -> str:
