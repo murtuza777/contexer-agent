@@ -1,9 +1,10 @@
 """``contexer mcp``: Contexer as a Model Context Protocol server, over stdio.
 
 A coding agent a person is already working in (Claude Code, Codex, OpenCode,
-Cursor) starts this as a subprocess and gets four tools:
+Cursor) starts this as a subprocess and gets five tools:
 
 * ``contexer_checks``: the approved contract, as the agent should read it.
+* ``contexer_probe``: ask the app's API as a signed-out visitor; advice, never a verdict.
 * ``contexer_verify``: replay it in a real browser and say, per check, whether
   it passed or what the browser saw.
 * ``contexer_brief``: the instruction a Contexer run would give for it.
@@ -37,12 +38,12 @@ from contexer.controller.prompts import implement_prompt
 from contexer.evidence.rundir import RUNS_DIR
 from contexer.gate import RunResult
 from contexer.integrations import stop_hook
-from contexer.integrations.replay import replay, verdict
+from contexer.integrations.replay import access_advice, probe_project, replay, verdict
 from contexer.verification.models import format_contract
 from contexer.verification.runner import CheckRunner
 from contexer.workflow.inspector import RepositoryInspector
 
-TOOL_NAMES = ("contexer_checks", "contexer_verify", "contexer_brief", "contexer_status")
+TOOL_NAMES = ("contexer_checks", "contexer_verify", "contexer_probe", "contexer_brief", "contexer_status")
 
 _INSTRUCTIONS = (
     "Contexer holds the acceptance checks a person approved for this project, and replays them in a real "
@@ -92,6 +93,26 @@ def build_server(project_dir: str | Path, *, runner: CheckRunner | None = None) 
         except RunLocked as exc:
             raise ToolError(f"Not replayed: {exc}") from None
         return verdict(result, then="Then call contexer_verify again.")
+
+    @server.tool(name="contexer_probe", annotations=replays, structured_output=False)
+    async def contexer_probe(contract: str = "") -> str:
+        """Ask the app's own API, as a signed-out visitor, for what the signed-in pages read. Advice, not a check.
+
+        A browser check on one signed-in account cannot see an API that answers anyone. This lists a read
+        that gives a visitor the signed-in account's data, with the request that proves it. It needs the
+        project's [auth] sign-in, sends only GET requests to the app's own address and uses no model.
+        It does not decide whether the work is done. `contract` is a contract id; leave it empty for all.
+        """
+        chosen = _approved(project, contract)
+
+        def probed() -> str:
+            with run_lock(project, "contexer mcp (probe)"):
+                return access_advice(asyncio.run(probe_project(project, chosen)))
+
+        try:
+            return await anyio.to_thread.run_sync(probed)
+        except RunLocked as exc:
+            raise ToolError(f"Not probed: {exc}") from None
 
     @server.tool(name="contexer_brief", annotations=reads, structured_output=False)
     def contexer_brief(contract: str = "") -> str:

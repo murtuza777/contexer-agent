@@ -43,12 +43,12 @@ def _defines_done(project: Path) -> dict[str, str]:
     return {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in files if f.is_file()}
 
 
-async def test_the_server_offers_four_tools_and_none_of_them_decides_what_done_is(project: Path) -> None:
+async def test_the_server_offers_five_tools_and_none_of_them_decides_what_done_is(project: Path) -> None:
     async with Client(build_server(project, runner=fast_runner())) as client:
         listed = await client.list_tools()
 
     names = sorted(tool.name for tool in listed.tools)
-    assert names == sorted(TOOL_NAMES) == ["contexer_brief", "contexer_checks", "contexer_status", "contexer_verify"]
+    assert names == sorted(TOOL_NAMES) == ["contexer_brief", "contexer_checks", "contexer_probe", "contexer_status", "contexer_verify"]
     for tool in listed.tools:
         assert tool.description and len(tool.description) > 40
         # Flat inputs: at most one optional string, so the weakest model can call them.

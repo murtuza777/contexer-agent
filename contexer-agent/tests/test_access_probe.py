@@ -166,3 +166,38 @@ def test_probe_without_a_sign_in_says_what_it_needs(tmp_path: Path) -> None:
 
     assert result.exit_code == 0, result.output
     assert "needs an [auth] sign-in" in " ".join(result.output.split())
+
+
+async def test_an_agent_can_ask_for_the_probe_over_mcp_and_is_given_the_finding(notes_app: Path) -> None:
+    """The probe's findings reached nobody but a person reading the terminal. An agent working in the project
+    can ask for them, and is told they are advice it must not act on by weakening a check."""
+    from mcp import Client
+
+    from contexer.integrations.mcp_server import build_server
+
+    contracts = notes_app / ".contexer" / "contracts"
+    contracts.mkdir(parents=True)
+    (contracts / "notes.json").write_text(json.dumps(CONTRACT), encoding="utf-8")
+    assert CliRunner().invoke(cli, ["contract", "approve", "notes", "--dir", str(notes_app)]).exit_code == 0
+
+    async with Client(build_server(notes_app)) as client:
+        answer = await client.call_tool("contexer_probe", {})
+    said = "\n".join(block.text for block in answer.content if getattr(block, "type", "") == "text")
+
+    assert "GET /api/export answered a signed-out visitor" in said
+    assert "/api/notes" not in said  # it refused the visitor: nothing to say
+    assert "advice" in said and "ada's private note" not in said
+
+
+async def test_a_failure_report_says_when_the_app_sent_the_browser_elsewhere() -> None:
+    """The repair prompt, the MCP answer and the stop hook read ``failure_report``; only the one-line
+    summary said the app had moved the browser, so the agent was never told."""
+    from contexer.verification.checks import CheckResult
+
+    result = CheckResult(
+        criterion_id="x", passed=False, failed_step="step 2 'click button \"Save\"' (timeout)", blocked=True,
+        redirect="from /app to /login", redirect_advice="it ran signed out because contexer.toml has no [auth] section",
+    )  # fmt: skip
+    report = result.failure_report()
+    assert "the app sent the browser from /app to /login before the check did anything there" in report
+    assert "no [auth] section" in report

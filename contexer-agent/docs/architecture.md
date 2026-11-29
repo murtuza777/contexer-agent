@@ -850,7 +850,7 @@ Two directions. Below, Contexer starts an agent headless and drives it. The
 other way round, an agent a person is already working in calls Contexer:
 `contexer mcp` (`integrations/mcp_server.py`) is a Model Context Protocol
 server on stdio, built on the official `mcp` SDK. Its tools are
-`contexer_checks`, `contexer_verify`, `contexer_brief` and `contexer_status`,
+`contexer_checks`, `contexer_verify`, `contexer_probe`, `contexer_brief` and `contexer_status`,
 each taking at most one optional string (`contract`, an id matched against
 the project's contracts and never opened as a path). `contexer_verify` takes
 the run lock, replays in a worker thread so the server keeps answering, and

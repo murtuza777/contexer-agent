@@ -20,6 +20,9 @@ The entries marked *field test* come from running Contexer on a real app with a 
   names, token counts, times and costs `trace.jsonl` holds. No prompt, reply or page text is sent, a
   project's `.env` cannot switch it on, and a collector that fails does not fail the run. OTLP over
   HTTP as JSON; nothing new to install. Not yet tried against a real collector (`OBS-4`).
+- **`contexer_probe`, a fifth MCP tool.** An agent working in the project can ask for the signed-out
+  probe and is given its findings as advice, with the instruction to tell you and not to change a check
+  because of them.
 - **`contexer verify --probe` asks the app's API as a signed-out visitor.** A browser check on one
   signed-in account cannot see an API that answers anyone. The probe records what the signed-in pages
   read from the app's own API (`GET`, JSON), leaves out what a visitor's page reads anyway, and asks for
@@ -71,6 +74,9 @@ The entries marked *field test* come from running Contexer on a real app with a 
   waited 45 seconds for a TypeScript server, then began downloading and building an ESLint server and
   never came back: a one-line change used the whole 15-minute turn, twice. If you set `lsp` in your
   OpenCode config, or `OPENCODE_DISABLE_LSP_DOWNLOAD`, your value is kept.
+- **What the agent is handed says when the app sent the browser elsewhere.** The repair prompt, the MCP
+  answer and the stop hook read a failed check's report; only its one-line summary said the app had moved
+  the browser before the check did anything.
 - **The tester sees the browser's own "Please fill out this field"** (*field test*). That bubble is not part
   of the page, so a form the browser refused was reported as "accepted with no message". A failed
   `expect` now says the browser did not submit the form, and which field said what.
