@@ -5,7 +5,7 @@ front page until 2026-11-28; the front page now carries a summary.
 
 ## What works today
 
-Version 0.7.0. What works today, with about 1,650 tests and CI:
+Version 0.8.0. What works today, with about 1,700 tests and CI:
 
 - **`contexer test`**: an agent uses the running app against what you said
   it should do; every finding is replayed by code; a fix prompt names the

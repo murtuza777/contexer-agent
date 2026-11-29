@@ -6,7 +6,7 @@ tested, and where it is weak. Read parts 1 to 4 to use it. Read parts 5 to 9
 to understand or change it. Part 10 is a checklist for a friend who is
 trying it for you.
 
-Written for version 0.7.0 plus the changes on `main` on 2026-11-28. Every
+Written for version 0.8.0 (2026-11-29). Every
 claim about what was measured links to where the number comes from. Where
 something has not been tried, it says so.
 

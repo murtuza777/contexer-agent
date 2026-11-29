@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.0 — 2026-11-29
+
 The entries marked *field test* come from running Contexer on a real app with a sign-in
 (HealthCare.Ai) the way a new user would.
 
