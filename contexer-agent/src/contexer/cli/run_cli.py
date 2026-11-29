@@ -140,6 +140,7 @@ def run(
         """Nothing ran and nothing was spent. Every error of this command has one form (term.error)."""
         _fail(console, "Not started", why, next_step, code=2)
 
+    goal = goal.strip() if goal else goal  # a goal of only spaces is no goal, not a contract with no goal
     if sum((bool(goal), bool(contract_id), issue is not None, bool(resume))) != 1:
         refuse(
             "give a GOAL, --contract ID, --issue N or --resume RUN: exactly one of them says what to run",
