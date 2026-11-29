@@ -6,7 +6,7 @@ tested, and where it is weak. Read parts 1 to 4 to use it. Read parts 5 to 9
 to understand or change it. Part 10 is a checklist for a friend who is
 trying it for you.
 
-Written for version 0.7.0 plus the changes on `main` on 2026-11-28. Every
+Written for version 0.8.0 (2026-11-29). Every
 claim about what was measured links to where the number comes from. Where
 something has not been tried, it says so.
 
@@ -270,7 +270,7 @@ contexer init --agent claude-code     # or: codex, opencode
 ### The MCP server (`contexer mcp`)
 
 MCP (Model Context Protocol) is the standard way a coding agent calls an
-outside tool. The agent starts `contexer mcp` and gets four tools:
+outside tool. The agent starts `contexer mcp` and gets five tools:
 
 | Tool | What the agent gets back |
 | --- | --- |
@@ -278,6 +278,7 @@ outside tool. The agent starts `contexer mcp` and gets four tools:
 | `contexer_verify` | The checks replayed in a real browser: passed, or what was expected and what the browser saw |
 | `contexer_brief` | The instruction a Contexer run would give for the contract |
 | `contexer_status` | How the last run in this project ended |
+| `contexer_probe` | Advice, not a check: which API reads of the signed-in pages also answer a signed-out visitor |
 
 **Does the agent get repair prompts this way? Yes.** What `contexer_verify`
 returns for a failing check is the same material a repair prompt is made
@@ -551,11 +552,10 @@ test account and is the next step. The building block is there: a check can
 already make a request and assert on its status and body (the `request`
 step), so you can write such a check by hand today.
 
-**Through MCP or a plugin.** The prober's findings are part of what a
-verification returns, so an agent that calls `contexer_verify` can be given
-them the same way it is given failed checks. Wiring the findings into the
-MCP result and the repair prompt is not done yet; today they are printed
-and written to the run folder.
+**Through MCP.** An agent working in the project can call the
+`contexer_probe` tool and is given the findings, with the instruction to
+tell you and not to change a check because of them. The findings are not
+yet part of `contexer run`'s repair prompt or the HTML report.
 
 ---
 
@@ -697,8 +697,8 @@ Said plainly, so nobody finds them the hard way:
 - **The issue workflow in two jobs has not run on GitHub itself.**
 - **The budget cannot stop a coding agent in the middle of a turn**, so one
   turn can overshoot it.
-- **The access prober covers signed-out access only**, and its findings do
-  not reach the agent through MCP yet.
+- **The access prober covers signed-out access only**, and its findings are
+  not in `contexer run` or the HTML report yet.
 - **Sign-in kept only in `sessionStorage` is not carried into checks.**
 - **OpenCode cannot be stopped by a hook**; there it relies on the agent
   calling `contexer_verify`.

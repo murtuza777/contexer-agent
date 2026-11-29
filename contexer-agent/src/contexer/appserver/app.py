@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from contexer.appserver.detect import StartPlanError, plan_start
 from contexer.appserver.devserver import DevServer, DevServerError
@@ -61,7 +62,10 @@ def open_app(
     context = repo_context or RepositoryInspector().inspect(project)
 
     if url:
-        yield RunningApp(url=url, kind="external", repo_context=context)
+        address = urlsplit(url.strip())
+        if address.scheme not in ("http", "https") or not address.netloc:
+            raise AppStartError(f"--url must be the address of a running app, such as http://localhost:3000; it is {url!r}.")
+        yield RunningApp(url=url.strip(), kind="external", repo_context=context)
         return
 
     try:

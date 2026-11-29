@@ -25,8 +25,9 @@ from contexer.evidence import RunDir, write_evidence
 from contexer.evidence.report import result_json
 from contexer.gate import GateDecision, RunResult
 from contexer.gate.session import VerificationSession
+from contexer.integrations.replay import probe as probe_access
 from contexer.llm.base import LLMProvider
-from contexer.verification.access import AccessReport, pages_of, probe_signed_out
+from contexer.verification.access import AccessReport
 from contexer.verification.runner import CheckRunner
 from contexer.verification.verifier import Verifier
 from contexer.workflow.criteria import GoalAnalyzer
@@ -253,7 +254,7 @@ async def run_verification(
                 )
             if probe:
                 with console.status("[dim]Asking the app's API as a signed-out visitor...[/dim]"):
-                    access = await _probe_access(session, app, contracts)
+                    access = await probe_access(session, app, contracts)
     except AppStartError as exc:
         decision = GateDecision(outcome="error", reasons=[str(exc)])
         result = session.result(None, [], decision, require_approval=not goal, error=str(exc))
@@ -265,18 +266,6 @@ async def run_verification(
         (run.path / "access.json").write_text(json.dumps(access.as_dict(), indent=2), encoding="utf-8")
         _render_access(console, access)
     return result
-
-
-async def _probe_access(session: VerificationSession, app: RunningApp, contracts: list[Contract]) -> AccessReport:
-    """The signed-out probe of what the contracts' signed-in pages read. It reports; it never decides."""
-    state = await session.signed_in_state(app)
-    if session.auth is None or state is None:
-        return AccessReport(note="The access probe needs an [auth] sign-in in contexer.toml: it compares what a signed-in account and a visitor are given.")
-    pages = pages_of([criterion.check for contract in contracts for criterion in contract.criteria])
-    try:
-        return await probe_signed_out(app.url, pages, state, public_pages=[session.auth.url, "/"])
-    except Exception as exc:  # noqa: BLE001 - advice that could not be gathered is said, and the verdict stands
-        return AccessReport(note=f"The access probe could not run: {type(exc).__name__}.")
 
 
 def _render_access(console: Console, access: AccessReport) -> None:

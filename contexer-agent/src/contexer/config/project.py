@@ -339,8 +339,29 @@ def load_project_config(project_dir: str | Path) -> ProjectConfig:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
         return ProjectConfig.model_validate(data)
-    except (OSError, tomllib.TOMLDecodeError, ValidationError) as exc:
+    except ValidationError as exc:
+        raise ProjectConfigError(f"Invalid {path}: {_problems(exc)}") from exc
+    except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ProjectConfigError(f"Invalid {path}: {exc}") from exc
+
+
+def _problems(exc: ValidationError) -> str:
+    """What is wrong, in the file's own words: ``[app] host: ...``.
+
+    The library's text names its own classes and links to its documentation. It also quotes the value
+    it was given, and under ``[auth]`` that value can be a password, so nothing there is quoted.
+    """
+    said: list[str] = []
+    for error in exc.errors()[:5]:
+        where = [str(part) for part in error["loc"]]
+        name = f"[{where[0]}] {'.'.join(where[1:])}".strip() if where else "the file"
+        why = str(error["msg"]).removeprefix("Value error, ")
+        why = why[0].lower() + why[1:] if why else "is not valid"
+        given = error.get("input")
+        quotable = isinstance(given, (str, int, float, bool)) and len(str(given)) <= 60 and where[:1] != ["auth"]
+        said.append(f"{name}: {why}" + (f" (it is {given!r})" if quotable else ""))
+    more = len(exc.errors()) - len(said)
+    return "; ".join(said) + (f"; and {more} more" if more > 0 else "")
 
 
 def dependency_lookup(project_dir: str | Path) -> bool:

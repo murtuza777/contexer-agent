@@ -5,13 +5,15 @@ Shared by the MCP server and the stop hook. Nothing here prints: both callers ow
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
-from contexer.appserver import AppStartError, open_app
+from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.contract import Contract
 from contexer.evidence import RunDir, write_evidence
 from contexer.gate import GateDecision, RunResult
 from contexer.gate.session import VerificationSession
+from contexer.verification.access import AccessReport, pages_of, probe_signed_out
 from contexer.verification.runner import CheckRunner
 from contexer.verification.verifier import Verifier
 
@@ -30,6 +32,46 @@ async def replay(project: Path, contracts: list[Contract], runner: CheckRunner) 
         result.server_log_tail = exc.log_tail
     write_evidence(result, run)
     return result
+
+
+async def probe(session: VerificationSession, app: RunningApp, contracts: list[Contract]) -> AccessReport:
+    """The signed-out probe of what the contracts' signed-in pages read. It reports; it never decides."""
+    state = await session.signed_in_state(app)
+    if session.auth is None or state is None:
+        return AccessReport(
+            note="The access probe needs an [auth] sign-in in contexer.toml: it compares what a signed-in account and a visitor are given."
+        )
+    pages = pages_of([criterion.check for contract in contracts for criterion in contract.criteria])
+    try:
+        return await probe_signed_out(app.url, pages, state, public_pages=[session.auth.url, "/"])
+    except Exception as exc:  # noqa: BLE001 - advice that could not be gathered is said, and nothing else changes
+        return AccessReport(note=f"The access probe could not run: {type(exc).__name__}.")
+
+
+async def probe_project(project: Path, contracts: list[Contract]) -> AccessReport:
+    """Start the app and probe it. No check is replayed. The caller holds the run lock."""
+    run = RunDir.create(project)
+    session = VerificationSession(project, run)
+    try:
+        with open_app(project, None, log_path=run.server_log) as app:
+            report = await probe(session, app, contracts)
+    except AppStartError as exc:
+        report = AccessReport(note=f"The access probe could not run: the app did not start ({exc}).")
+    (run.path / "access.json").write_text(json.dumps(report.as_dict(), indent=2), encoding="utf-8")
+    return report
+
+
+def access_advice(report: AccessReport) -> str:
+    """What an agent reads about a probe: the findings, and that they are advice."""
+    lines = ["Access probe: advice from asking the app's API as a signed-out visitor. It is not a check and does not decide whether the work is done."]
+    lines += [f"- {finding.line()}" for finding in report.findings]
+    lines.append(report.summary())
+    if report.findings:
+        lines.append(
+            "If that data is not meant for everyone, the server must check who is asking before it answers. "
+            "Say what you found to the person; do not change a check or contexer.toml because of it."
+        )
+    return "\n".join(lines)
 
 
 def verdict(result: RunResult, *, then: str) -> str:

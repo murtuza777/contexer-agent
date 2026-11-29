@@ -523,6 +523,10 @@ class CheckResult(BaseModel):
                 lines.append(f"  actual:   {o.actual}")
         for err in self.page_errors[:3]:
             lines.append(f"  uncaught exception: {err}")
+        if self.redirect:
+            # The one-line summary said this and the report did not, so the agent was never told.
+            moved = f"  the app sent the browser {self.redirect} before the check did anything there"
+            lines.append(moved + (f": {self.redirect_advice}" if self.redirect_advice else ""))
         lines.extend(self.dialog_lines())
         return "\n".join(lines)
 

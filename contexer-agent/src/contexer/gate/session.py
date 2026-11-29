@@ -171,7 +171,9 @@ class VerificationSession:
         outcomes: list[ContractOutcome] = []
         app_error: str | None = None
         if not load.success:
-            app_error = browser_problem(load.error) or f"Application unreachable at {app.url}: {load.error}"
+            # The browser's own call log ("navigating to ..., waiting until ...") says nothing a person can act on.
+            why = " ".join(str(load.error or "").split("Call log")[0].split())
+            app_error = browser_problem(load.error) or f"Application unreachable at {app.url}: {why}"
         elif self.sign_in_error is not None:
             app_error = (
                 f"Could not sign in with the [auth] flow in contexer.toml: {self.sign_in_error}. "

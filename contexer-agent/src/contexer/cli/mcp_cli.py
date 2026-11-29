@@ -19,6 +19,10 @@ def mcp(project_dir: Path = DirOption) -> None:
     # stdout carries the protocol and nothing else, so this command prints nothing itself.
     from contexer.integrations.mcp_server import serve
 
+    if not project_dir.is_dir():
+        # An agent's settings that name a folder that is gone would otherwise get a server with nothing in it.
+        typer.echo(f"contexer mcp: the folder {project_dir} does not exist.", err=True)
+        raise typer.Exit(code=2)
     try:
         serve(project_dir)
     except KeyboardInterrupt:

@@ -121,7 +121,7 @@ The two sections below say what the server and the hook do.
 ### The MCP server
 
 `contexer mcp` is a Model Context Protocol server on stdio. An agent you are
-already working in starts it and can then ask Contexer four things:
+already working in starts it and can then ask Contexer five things:
 
 | Tool | What the agent gets |
 | --- | --- |
@@ -129,6 +129,7 @@ already working in starts it and can then ask Contexer four things:
 | `contexer_verify` | The checks replayed in a real browser: passed, or what was expected and what the browser saw |
 | `contexer_brief` | The instruction a Contexer run would give for the contract |
 | `contexer_status` | How the last run in the project ended |
+| `contexer_probe` | Advice, not a check: which API reads of the signed-in pages also answer a signed-out visitor |
 
 For Claude Code, from the project folder:
 
