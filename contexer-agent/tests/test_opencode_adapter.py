@@ -226,3 +226,25 @@ def test_the_deny_rule_is_added_to_a_config_the_user_already_passes(monkeypatch)
     # Something that is not JSON is the user's mistake to see: it is passed on untouched.
     monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", "{not json")
     assert opencode_env()["OPENCODE_CONFIG_CONTENT"] == "{not json"
+
+
+def test_opencode_is_started_without_its_language_servers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Found in a live run: after its first edit OpenCode waited 45 seconds for a TypeScript server, then
+    began downloading and building an ESLint server and never came back. A one-line change took the whole
+    15-minute turn, twice. Contexer proves the work in a browser; it does not need the editor's diagnostics."""
+    import json
+
+    from contexer.agents.opencode_agent import opencode_env
+
+    monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
+    monkeypatch.delenv("OPENCODE_DISABLE_LSP_DOWNLOAD", raising=False)
+    env = opencode_env()
+    assert env["OPENCODE_DISABLE_LSP_DOWNLOAD"] == "true"
+    assert json.loads(env["OPENCODE_CONFIG_CONTENT"])["lsp"] is False
+
+    # A person who set either themselves keeps what they set.
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", json.dumps({"lsp": {"typescript": {"disabled": False}}}))
+    monkeypatch.setenv("OPENCODE_DISABLE_LSP_DOWNLOAD", "false")
+    kept = opencode_env()
+    assert kept["OPENCODE_DISABLE_LSP_DOWNLOAD"] == "false"
+    assert json.loads(kept["OPENCODE_CONFIG_CONTENT"])["lsp"] == {"typescript": {"disabled": False}}

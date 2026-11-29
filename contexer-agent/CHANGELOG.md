@@ -20,6 +20,15 @@ The entries marked *field test* come from running Contexer on a real app with a 
   names, token counts, times and costs `trace.jsonl` holds. No prompt, reply or page text is sent, a
   project's `.env` cannot switch it on, and a collector that fails does not fail the run. OTLP over
   HTTP as JSON; nothing new to install. Not yet tried against a real collector (`OBS-4`).
+- **`contexer verify --probe` asks the app's API as a signed-out visitor.** A browser check on one
+  signed-in account cannot see an API that answers anyone. The probe records what the signed-in pages
+  read from the app's own API (`GET`, JSON), leaves out what a visitor's page reads anyway, and asks for
+  the rest with no session. A read that gives a visitor the signed-in account's data is listed with the
+  request that proves it, and written to `access.json`. No model; advice only, the verdict does not
+  change. It cannot see one account reading another's data: that needs a second account (second part of
+  `AGT-4`).
+- **[docs/guide.md](docs/guide.md)**: Contexer in one read for someone new to it. Use, internals, system
+  design, what was measured and the known gaps.
 - **A check can ask the app over HTTP.** A `request` step (`"GET /api/notes"`) is sent with the session
   the check has, and two new expectations read the answer: `status` and `body`. A browser check on one
   account cannot see that an API answers someone it should refuse; this can. The step takes a method
@@ -29,6 +38,16 @@ The entries marked *field test* come from running Contexer on a real app with a 
 
 ### Changed
 
+- **Checks are drafted from the page sign-in lands on** (*field test*). On an app whose `/` is a public
+  landing page even for a signed-in person, checks were drafted from that page: the model never saw the
+  app's own menu and wrote a check that clicked "Create a free account". With `[auth]`, the page shown
+  to the drafting model is now where the sign-in ended, with its address. With this and the entry below,
+  the same goal that failed three live runs was built by OpenCode in one attempt and proven.
+- **A drafted check that opens an address nobody gave is sent back** (*field test*). The goal said "the
+  Readings page", the app's page linked to `/app/vitals`, and the check opened `/readings`. Such a check
+  goes back to the model once with the addresses the app did show. If it comes back the same (a page
+  that does not exist yet has no link to click) it is kept, and the guess is listed under what was
+  assumed, where you see it before you approve.
 - **`contexer test` exits 2 when the tester checked nothing** (*field test*). The tester opened an
   address that was a guess, saw "Page not found" and submitted a question; the run said "No
   confirmed bugs" and exited 0 with not one behaviour checked. That is now "Could not test". A script
@@ -48,6 +67,10 @@ The entries marked *field test* come from running Contexer on a real app with a 
 - **The app's address no longer depends on which name answers first** (*field test*). When the first
   request timed out while the app compiled, `localhost` answered next and that run used `localhost`
   where the run before used `127.0.0.1`: the same project signed in on one run and not on the next.
+- **OpenCode is started without its language servers** (*field test*). After its first edit OpenCode
+  waited 45 seconds for a TypeScript server, then began downloading and building an ESLint server and
+  never came back: a one-line change used the whole 15-minute turn, twice. If you set `lsp` in your
+  OpenCode config, or `OPENCODE_DISABLE_LSP_DOWNLOAD`, your value is kept.
 - **The tester sees the browser's own "Please fill out this field"** (*field test*). That bubble is not part
   of the page, so a form the browser refused was reported as "accepted with no message". A failed
   `expect` now says the browser did not submit the form, and which field said what.

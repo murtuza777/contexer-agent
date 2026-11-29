@@ -26,6 +26,7 @@ from contexer.evidence.report import result_json
 from contexer.gate import GateDecision, RunResult
 from contexer.gate.session import VerificationSession
 from contexer.llm.base import LLMProvider
+from contexer.verification.access import AccessReport, pages_of, probe_signed_out
 from contexer.verification.runner import CheckRunner
 from contexer.verification.verifier import Verifier
 from contexer.workflow.criteria import GoalAnalyzer
@@ -86,6 +87,9 @@ def verify(
     json_output: bool = typer.Option(False, "--json", help="Print result.json to stdout."),
     open_report: bool = typer.Option(False, "--open", help="Open the HTML report when done."),
     github: bool = typer.Option(False, "--github", help="Post a contexer/acceptance commit status (needs GITHUB_TOKEN)."),
+    probe: bool = typer.Option(
+        False, "--probe", help="Also ask the app's API, signed out, for what the signed-in pages read. Advice; never changes the verdict."
+    ),
 ) -> None:
     """Prove the running app against contracts; exit 0 pass, 1 fail, 2 needs action, 3 error."""
     if not goal and not contract and not all_contracts:
@@ -105,6 +109,7 @@ def verify(
             judged=judged,  # type: ignore[arg-type]
             trace=trace,  # type: ignore[arg-type]
             console=console,
+            probe=probe,
         )
     )
     _report_to_github(result, console, project_dir, post=github)
@@ -132,6 +137,7 @@ def replay(
         json_output=json_output,
         open_report=open_report,
         github=github,
+        probe=False,
     )
 
 
@@ -207,8 +213,10 @@ async def run_verification(
     trace: str = "off",
     console: Console | None = None,
     llm: LLMProvider | None = None,
+    probe: bool = False,
 ) -> RunResult:
     """Resolve contracts, start the app, verify, and write the evidence."""
+    access: AccessReport | None = None
     console = console or Console()
     project = project_dir.resolve()
     store = ContractStore(project)
@@ -243,6 +251,9 @@ async def run_verification(
                     require_approval=not goal,
                     judged_policy=judged,  # type: ignore[arg-type]
                 )
+            if probe:
+                with console.status("[dim]Asking the app's API as a signed-out visitor...[/dim]"):
+                    access = await _probe_access(session, app, contracts)
     except AppStartError as exc:
         decision = GateDecision(outcome="error", reasons=[str(exc)])
         result = session.result(None, [], decision, require_approval=not goal, error=str(exc))
@@ -250,7 +261,31 @@ async def run_verification(
 
     write_evidence(result, run)
     render_result(console, result)
+    if access is not None:
+        (run.path / "access.json").write_text(json.dumps(access.as_dict(), indent=2), encoding="utf-8")
+        _render_access(console, access)
     return result
+
+
+async def _probe_access(session: VerificationSession, app: RunningApp, contracts: list[Contract]) -> AccessReport:
+    """The signed-out probe of what the contracts' signed-in pages read. It reports; it never decides."""
+    state = await session.signed_in_state(app)
+    if session.auth is None or state is None:
+        return AccessReport(note="The access probe needs an [auth] sign-in in contexer.toml: it compares what a signed-in account and a visitor are given.")
+    pages = pages_of([criterion.check for contract in contracts for criterion in contract.criteria])
+    try:
+        return await probe_signed_out(app.url, pages, state, public_pages=[session.auth.url, "/"])
+    except Exception as exc:  # noqa: BLE001 - advice that could not be gathered is said, and the verdict stands
+        return AccessReport(note=f"The access probe could not run: {type(exc).__name__}.")
+
+
+def _render_access(console: Console, access: AccessReport) -> None:
+    term.section(console, "Access", "advice from asking the app's API signed out; it does not change the verdict")
+    for finding in access.findings:
+        console.print(f"  {term.mark('open')} {escape(finding.line())}")
+    console.print(f"  [dim]{escape(access.summary())}[/]")
+    if access.findings:
+        console.print("  [dim]If that data is not meant for everyone, the server must check who is asking.[/]")
 
 
 def _resolve_contracts(store: ContractStore, refs: list[str], all_contracts: bool) -> list[Contract]:
