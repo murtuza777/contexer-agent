@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from itertools import zip_longest
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -34,7 +35,8 @@ from pydantic import BaseModel, Field
 
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.bench.runner import FixtureApp, Variant, VariantKind, Workspace, discover
-from contexer.bench.stats import Rate, sentence
+from contexer.bench.sample import sample_line, spread
+from contexer.bench.stats import Rate, Spend, cached, sentence
 from contexer.contract import Contract
 from contexer.contract.models import utc_now
 from contexer.evidence.rundir import RunDir
@@ -68,6 +70,8 @@ class Exploration(BaseModel):
     set_aside: int = 0
     steps: int = 0
     tokens_in: int = 0
+    # The part of tokens_in the provider read from its cache; 0 when it did not say.
+    tokens_cached: int = 0
     tokens_out: int = 0
     cost_usd: float | None = None
     # Why the agent stopped early, if it did (a limit, a model error).
@@ -171,6 +175,7 @@ class LiveTester:
             set_aside=len(challenged.set_aside),
             explained=len(explained),
             tokens_in=tested.tokens_in + challenged.tokens_in,
+            tokens_cached=cached(tested) + cached(challenged),
             tokens_out=tested.tokens_out + challenged.tokens_out,
             cost_usd=tested.cost_usd,
             error=error,
@@ -203,6 +208,8 @@ class TesterRun(BaseModel):
     found: bool | None = None
     steps: int = 0
     tokens_in: int = 0
+    # Of tokens_in, read from the provider's cache; 0 when it did not say.
+    tokens_cached: int = 0
     tokens_out: int = 0
     cost_usd: float | None = None
     duration_seconds: float = 0.0
@@ -241,6 +248,9 @@ class TesterBenchReport(BaseModel):
     started_at: str
     duration_seconds: float = 0.0
     repeats: int
+    # Set when ``--sample N`` ran a part of the suite: N, and the cases (app/kind/name) in the order they were picked.
+    sample: int | None = None
+    cases: list[str] = Field(default_factory=list)
     apps: list[TesterScore] = Field(default_factory=list)
     runs: list[TesterRun] = Field(default_factory=list)
 
@@ -261,6 +271,16 @@ class TesterBenchReport(BaseModel):
             "clean runs with a false alarm": Rate(total.false_alarm_runs, total.clean_runs),
         }
 
+    def spend(self) -> dict[str, Spend]:
+        """What the agent used over every run, runs that were not scored too: they were paid for."""
+        n = len(self.runs)
+        return {
+            "input tokens": Spend(sum(r.tokens_in for r in self.runs), n),
+            "cached input tokens": Spend(sum(r.tokens_cached for r in self.runs), n),
+            "output tokens": Spend(sum(r.tokens_out for r in self.runs), n),
+            "cost": Spend.of_costs(r.cost_usd for r in self.runs),
+        }
+
 
 async def run_tester_bench(
     fixtures_root: Path,
@@ -268,21 +288,33 @@ async def run_tester_bench(
     *,
     repeats: int = 1,
     only: list[str] | None = None,
+    sample: int | None = None,
     on_run: Callable[[TesterRun], None] | None = None,
 ) -> TesterBenchReport:
     """Run ``agent`` on every variant ``repeats`` times: the correct app, each benign variant and each bug.
 
     Bugs repeat too, unlike in the gate suite: a model finds a bug in one run and not in the next.
+
+    ``sample`` runs only that many variants of the apps ``only`` left, the same ones every time
+    (:mod:`contexer.bench.sample`): round the apps, and within an app a bug, then clean code, then the
+    next bug, so that a small sample still measures both rates. Each sampled variant runs ``repeats`` times.
     """
     started = time.monotonic()
     report = TesterBenchReport(agent=agent.name, started_at=utc_now(), repeats=repeats)
-    for app in discover(fixtures_root, only):
+    apps = discover(fixtures_root, only)
+    chosen: set[Variant] | None = None
+    if sample is not None and sample < sum(len(_variants(app)) for app in apps):
+        picked = spread([_sampling_order(app) for app in apps], sample)
+        chosen, report.sample = set(picked), sample
+        report.cases = [f"{v.app}/{v.kind}/{v.name}" for v in picked]
+    for app in apps:
+        variants = [v for v in _variants(app) if chosen is None or v in chosen]
+        if not variants:  # the sample has nothing of this app: it is not started
+            continue
         score = TesterScore(app=app.name)
         report.apps.append(score)
         goal = _goal(app)
-        good = Variant(app=app.name, kind="good", name="good")
-        plan: list[tuple[Variant, int]] = [(good, r) for r in range(repeats)]
-        plan += [(v, r) for v in [*app.benign, *app.bugs] for r in range(repeats)]
+        plan = [(v, r) for v in variants for r in range(repeats)]
         with Workspace(app) as workspace:
             for variant, repeat in plan:
                 run = await _run_variant(agent, goal, variant, repeat, workspace)
@@ -293,6 +325,18 @@ async def run_tester_bench(
     report.duration_seconds = time.monotonic() - started
     report.model = str(getattr(agent, "model_label", "") or "")
     return report
+
+
+def _variants(app: FixtureApp) -> list[Variant]:
+    """An app's variants in the order they run: the correct app, the benign changes, the bugs."""
+    return [Variant(app=app.name, kind="good", name="good"), *app.benign, *app.bugs]
+
+
+def _sampling_order(app: FixtureApp) -> list[Variant]:
+    """An app's variants in the order a sample takes them: a bug, clean code, the next bug, and so on."""
+    clean = _variants(app)[: 1 + len(app.benign)]
+    pairs = zip_longest(app.bugs, clean)
+    return [variant for pair in pairs for variant in pair if variant is not None]
 
 
 def _goal(app: FixtureApp) -> str:
@@ -328,6 +372,7 @@ async def _run_variant(agent: TesterAgent, goal: str, variant: Variant, repeat: 
     run.explained = exploration.explained
     run.steps = exploration.steps
     run.tokens_in, run.tokens_out = exploration.tokens_in, exploration.tokens_out
+    run.tokens_cached = exploration.tokens_cached
     run.cost_usd = exploration.cost_usd
     run.error = exploration.error
     if run.error.startswith(NOT_SCORED):
@@ -451,6 +496,8 @@ def results_markdown(report: TesterBenchReport) -> str:
             f"{score.tokens_in:,} / {score.tokens_out:,} | {cost} |"
         )
     lines += ["", f"Rates: {sentence(report.rates())}."]
+    lines += ["", f"Tokens and cost (totals and plain means per run, no interval): {sentence(report.spend())}."]
+    lines += sample_line(report.sample, report.cases)
     if report.repeats > 1:
         lines += ["", f'Every variant ran {report.repeats} times; "Seeded bugs" and "Found" count runs.']
     if total.missed_bugs:

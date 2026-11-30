@@ -30,7 +30,8 @@ from pathlib import Path
 from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, Field
 
-from contexer.bench.stats import Rate, sentence
+from contexer.bench.sample import sample_line, spread
+from contexer.bench.stats import Rate, Spend, cached, sentence
 from contexer.crew.reviewer import ReviewNote, review
 
 
@@ -59,6 +60,11 @@ class CaseRun(BaseModel):
     notes: list[ReviewNote] = Field(default_factory=list)
     status: str = ""
     seconds: float = 0.0
+    # What the Reviewer agent used on this review. All zero, and no cost, when only the scan ran.
+    tokens_in: int = 0
+    tokens_cached: int = 0
+    tokens_out: int = 0
+    cost_usd: float | None = None
 
 
 class ReviewerBenchReport(BaseModel):
@@ -67,6 +73,9 @@ class ReviewerBenchReport(BaseModel):
     model: str = ""
     # Reviews of each case. The counts below are of reviews.
     repeats: int = 1
+    # Set when ``--sample N`` ran a part of the suite: N, and the cases in the order they were picked.
+    sample: int | None = None
+    cases: list[str] = Field(default_factory=list)
     runs: list[CaseRun] = Field(default_factory=list)
     planted: int = 0
     flagged: int = 0
@@ -75,6 +84,7 @@ class ReviewerBenchReport(BaseModel):
     false_high_notes: int = 0
     notes_on_clean: int = 0
     tokens_in: int = 0
+    tokens_cached: int = 0
     tokens_out: int = 0
     cost_usd: float | None = None
     duration_seconds: float = 0.0
@@ -83,6 +93,17 @@ class ReviewerBenchReport(BaseModel):
         return {
             "planted issues flagged": Rate(self.flagged, self.planted),
             "clean diffs with a false high": Rate(self.clean_with_high, self.clean),
+        }
+
+    def spend(self) -> dict[str, Spend]:
+        """What the Reviewer agent used, from the report's own totals: an earlier report has none per review."""
+        n = len(self.runs)
+        priced = sum(r.cost_usd is not None for r in self.runs) or n
+        return {
+            "input tokens": Spend(self.tokens_in, n),
+            "cached input tokens": Spend(self.tokens_cached, n),
+            "output tokens": Spend(self.tokens_out, n),
+            "cost": Spend(self.cost_usd, priced if self.cost_usd is not None else 0, money=True),
         }
 
 
@@ -129,12 +150,21 @@ async def run_reviewer_bench(
     *,
     only: list[str] | None = None,
     repeats: int = 1,
+    sample: int | None = None,
     on_case: Callable[[CaseRun], None] | None = None,
 ) -> ReviewerBenchReport:
-    """Review every case, ``repeats`` times over. With no model, only the scan runs."""
+    """Review every case, ``repeats`` times over. With no model, only the scan runs.
+
+    ``sample`` reviews only that many of the cases ``only`` left, the same ones every time
+    (:mod:`contexer.bench.sample`): a planted case, a clean one, the next planted one, each kind in name order.
+    """
     started = time.monotonic()
     report = ReviewerBenchReport(agent="reviewer" if model is not None else "scan", repeats=repeats)
     cases = discover_cases(root, only)
+    if sample is not None and sample < len(cases):
+        picked = spread([[c for c in cases if c.planted is not None], [c for c in cases if c.planted is None]], sample)
+        report.sample, report.cases = sample, [c.name for c in picked]
+        cases = [c for c in cases if c.name in report.cases]
     for repeat, case in ((r, c) for r in range(repeats) for c in cases):
         began = time.monotonic()
         # The cases have no dependencies installed and no scripts: commands are a different question.
@@ -147,8 +177,11 @@ async def run_reviewer_bench(
         else:
             run.false_high = sum(1 for n in found.notes if n.severity == "high")
         run.seconds = round(time.monotonic() - began, 2)
+        run.tokens_in, run.tokens_cached, run.tokens_out = found.tokens_in, cached(found), found.tokens_out
+        run.cost_usd = found.cost_usd
         report.runs.append(run)
         report.tokens_in += found.tokens_in
+        report.tokens_cached += cached(found)
         report.tokens_out += found.tokens_out
         if found.cost_usd is not None:
             report.cost_usd = (report.cost_usd or 0.0) + found.cost_usd
@@ -189,7 +222,11 @@ def results_markdown(report: ReviewerBenchReport) -> str:
         "",
         f"Rates: {sentence(report.rates())}.",
         "",
+        f"Tokens and cost (totals and plain means per review, no interval): {sentence(report.spend())}.",
+        "",
     ]
+    if report.sample is not None:
+        lines += [*sample_line(report.sample, report.cases)[1:], ""]
     if report.repeats > 1:
         lines += [f"Each case ran {report.repeats} times; the table counts reviews, and a case is named below once.", ""]
     # dict.fromkeys: a case reviewed several times is named once.

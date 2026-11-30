@@ -89,7 +89,8 @@ contexer bench --suite repair --agent claude-code --bug todo/count-ignores-done
   change nothing. The checks then fail on the seeded bug and every fix is a
   repair. Use it to measure the repair itself: without it a capable model
   fixes most bugs in its first turn.
-- `--bug app/bug`, `--app`, `--limit N`, `--rounds N` narrow the run.
+- `--bug app/bug`, `--app`, `--limit N`, `--rounds N` narrow the run; `--sample N`
+  takes bugs from every app ([below](#a-sample-and-what-a-run-spent)).
 - Contexer's own agents (Triage, Diagnoser) use the model you
   configured; with none, the rules decide.
 - It costs a coding-agent session per bug. The full run of 46 bugs on two
@@ -158,8 +159,71 @@ configuration are reported that way. It changes no exit code.
 
 Where it stops: the intervals treat every run as an independent trial of
 one rate. Bugs differ in difficulty and a repeat of a bug is not independent
-of the first, so they are a guide to the noise, not an exact error bar. Only
-counts are compared; cost, tokens and time are not.
+of the first, so they are a guide to the noise, not an exact error bar. Time
+is not compared. Tokens and cost are shown side by side, with no statistics
+(below).
+
+## A sample, and what a run spent
+
+A whole tester suite is about 14 million tokens on one model, so it is run
+once and a change is then judged against nothing. `--sample N` runs a part
+of a suite that is cheap enough to run before and after a change:
+
+```bash
+contexer bench --suite tester --agent tester --sample 10 --out before.json
+contexer bench --suite tester --agent tester --sample 10 --compare before.json
+```
+
+It is the same N cases every time. There is no randomness and no seed: the
+cases are put in groups, each in its fixed (name) order, and the sample goes
+round the groups taking one case from each until it has N. So it can be
+read off the folders by hand, and it is spread over the apps where `--limit`
+takes the first bugs of the first app.
+
+| Suite | A case | The groups, and the order within one |
+| --- | --- | --- |
+| tester | A variant, `app/kind/name` | The apps. Within an app: a bug, the correct app, the next bug, a benign variant, and so on, so a small sample measures both rates |
+| repair | A bug, `app/bug` | The apps. Within an app: its bugs by name |
+| reviewer | A case | Planted cases and clean cases, in turn, each by name |
+| gate | | No `--sample`: it calls no model, and a release is decided on its report |
+
+- `--app` and `--bug` apply first, and the sample is taken from what they
+  left. `--sample` with `--limit` is refused: both cut the suite down.
+- A `--sample` as large as the suite (or as what the filters left) is that
+  whole run, and the report is not marked as a sample.
+- `--repeats` runs every sampled case that many times.
+- The report (`"sample"`, `"cases"`) and the results page say that it is a
+  sample and name the cases. A sample writes no page to `tester-results/`
+  or `reviewer-results/`.
+- `--compare` compares a sample only with a report of the same cases.
+  Against a run that is not a sample, or a sample of other cases, it prints
+  `not compared` and the reason, and no difference.
+- A sample is the first cases of each group, not a random draw. Its rates
+  say how a change moved those cases; they are not an estimate for the
+  whole suite, and with ten cases the intervals are wide.
+
+The three suites that call a model print **Tokens and cost** under the
+rates, write the same numbers per run and in total to the report, and show
+them for both reports under `--compare`:
+
+| Line | What it is |
+| --- | --- |
+| input tokens | Tokens sent to the model, cached ones included |
+| cached input tokens | The part of the input tokens the provider read from its cache. 0 when the provider did not say, which is not "nothing was cached" |
+| output tokens | Tokens the model wrote |
+| cost | What the provider reported, or what the project's rates make of the tokens. `not reported` when neither is known; never 0 |
+
+Each is a total and a plain mean per run ("mean of N runs"; for a cost, N
+counts the runs that reported one). There is no interval and no verdict:
+what a run spends is not a rate.
+
+- tester: the Tester and its Challenger, per variant run. The cost is the
+  Tester's alone.
+- reviewer: the Reviewer agent, per review. All zero with `--agent scan`.
+- repair: two bills. `coding agent cost` is what the coding agent said its
+  turns cost (it reports no tokens; an agent that reports no price, or a
+  total of zero, is `not reported`). The token lines and `cost of Contexer's
+  agents` are Triage, the Diagnoser and the Reviewer.
 
 ## Release gates
 
