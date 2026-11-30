@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+Milestone I, spending less on models: [the plan](docs/production/cost.md).
+
+### Added
+
+- **A stronger coding model only for what the first could not fix.** `[agent] escalate_model` names a
+  second model for the coding agent, and `escalate_after` says how many repair rounds in a row may fail
+  to raise the best score before the run switches to it. Unset, it is 2, or one less than the repair
+  rounds when that is smaller, so with the default 2 rounds the second model gets the last one. Code
+  decides the switch: no model judges an answer. It happens once, in a new session with the first
+  instruction and what the browser saw, and adds no round. `run.json` records the model of each attempt
+  and `escalated_at`. A setting that could never take effect is refused before anything is spent. Not
+  yet tried with a live agent (`MOD-7`).
+- **`[agents.<name>] effort` sets how hard an agent's reasoning model thinks.** `"low"`, `"medium"` or
+  `"high"`; `[agents] effort` is the default for all of them. It is sent to OpenAI and Azure reasoning
+  models, Claude Opus 4.5 and later, Sonnet 4.6 and later, Fable and Mythos, and the models OpenRouter
+  lists as taking it; otherwise it is left out and `contexer doctor` says so. If a provider refuses it,
+  that call is repeated without it. A wrong value is refused when `contexer.toml` is read. Tried on
+  Azure `gpt-5.4` with tools; the other providers are a rule on the model's name (`MOD-6`).
+- **A cache key on OpenAI and Azure.** Contexer's agents send a `prompt_cache_key`, so one agent's
+  requests in one project reach the same prompt cache. The key is a short hash and holds nothing of your
+  project. `[agents] cached_input_usd_per_mtok` prices cached input when you set prices by hand, and
+  input written to Anthropic's cache is billed at 1.25 times the input price. Azure `gpt-5.4` accepts
+  the key; what it saves is not measured yet (`COST-6`, `COST-7`).
+- **`run.json` says what was read from a provider's cache, and which model.** Per agent, `tokens_cached`
+  and `model`, in `run.json` and in `contexer test`'s `result.json`; the coding agent's model as
+  `agent_model`. `contexer runs --stats` shows the agents' tokens with the cached share, per model with
+  `--by model`, and in `--json`. Older files still load (`COST-5`).
+- **`contexer bench --sample N`.** The same N cases of the tester, reviewer or repair suite every time,
+  spread over the apps, so a benchmark can be run before and after a change. Reports carry input, cached
+  input and output tokens and cost per run, and `--compare` shows them for both reports. A sample is
+  compared only with the same sample (`EVAL-4`).
+
+### Changed
+
+- **A long agent run keeps the provider's prompt cache.** Once a large task or its newest results filled
+  most of the context window, an old tool result was replaced at every step, and each replacement made
+  the provider read the whole conversation again at full price. Old results are now cleared in batches:
+  in a scripted 40-step run, 3 clearings and not 36. Each one is a `cleared` line in `trace.jsonl`. A
+  run that never fills the window is unchanged (`CTX-6`).
+
 ## 0.8.0 — 2026-11-29
 
 The entries marked *field test* come from running Contexer on a real app with a sign-in

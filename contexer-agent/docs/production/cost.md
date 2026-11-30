@@ -36,7 +36,7 @@ Read from the code on 2026-11-30 (`src/contexer/`).
 | A stable start of the prompt | Done. No prompt holds a time, a run id or per-step state; what changes per run is in the first user message; tools are bound once in a fixed order (`crew/base.py`, `browser/tools.py`). |
 | Small tool results | Done. A page snapshot is at most 4,000 characters, any tool result at most 20,000, a screenshot is saved and never sent (`observer/playwright.py`, `crew/base.py`). |
 | Old results cleared | Done at 60% of the model's window (`crew/base.py: _drop_old_results`, `CTX-3`). How often it then rewrites the conversation is not known (`CTX-6`). |
-| Cache markers | Anthropic only (`llm/chat.py`). OpenAI and Azure get no `prompt_cache_key`. Never measured live (`COST-2`). |
+| Cache markers | Anthropic only (`llm/chat.py`). OpenAI and Azure got no `prompt_cache_key` and nothing was measured live (`COST-2`); both since done (`COST-6`, `COST-7`). |
 | Cached tokens counted | In the transcript and the trace, and priced when the model's record has a cached price. Not in `run.json`; the project's rate pair has no cached rate; a cache write is priced as input. |
 | A model per agent | Done (`[agents.<name>]`, `MOD-5`). No setting for how hard a model thinks. |
 | A stronger model only when needed | Not built. The coding agent has one model for the whole run. |
@@ -60,6 +60,21 @@ Read from the code on 2026-11-30 (`src/contexer/`).
 
 Each ticket: tests first and seen failing, then the change, lint, type
 checks and the full suite in CI, then one pull request.
+
+### State, 2026-11-30
+
+| Ticket | State |
+| --- | --- |
+| `COST-5`, `COST-6`, `CTX-6`, `MOD-6`, `MOD-7`, `EVAL-4` | Built, each with what is still open in [tickets.md](tickets.md) |
+| `COST-7` | Done: 92% and 93% of a run's input read from the cache on Azure `gpt-5.4` ([results](../../bench/RESULTS.md)) |
+| `COST-8` | Closed without building: the Intent agent is 2% of a run |
+| `MOD-8` | Waits for `EVAL-1`, which waits for the small and open models to be deployed |
+
+What the measurement changed in the plan: the saving from the cache is
+already there for a model that has one, so the next gain is not in
+Contexer's own agents on such a model. It is in the coding agent's model
+(`MOD-7`, to be measured by `EVAL-2`) and in models with no cache, where
+nothing here has been measured yet.
 
 ## 4. What this does not do
 
