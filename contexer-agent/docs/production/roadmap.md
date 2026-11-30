@@ -256,6 +256,23 @@ person. Every milestone ends with a stop for review.
 
 ---
 
+### I. Spending less on models
+
+- **Objective.** A run costs less on the same model, and a cheap coding
+  model is helped by a strong one only where it failed.
+- **Current state.** Planned on 2026-11-30 in [cost.md](cost.md), which
+  lists what was read, what the code already does and the order.
+- **Required.** `COST-5`, `COST-6`, `COST-7`, `CTX-6`, `MOD-6`, `MOD-7`,
+  `EVAL-4`. `COST-8` only if `COST-7` shows it is worth building.
+  `MOD-8` after `EVAL-1`.
+- **Depends on.** D and E, which are built except for the two evaluations.
+- **Accept when.** One live run shows what share of input was cached, and
+  a run with a second coding model is proven where the first alone was
+  not.
+- **Risks.** A saving that is assumed and not measured. Nothing here is
+  claimed before `COST-7` and `EVAL-2`.
+- **Effort.** M.
+
 ## 3. Order and critical path
 
 ```text
