@@ -99,13 +99,17 @@ class NoModelError(LLMError):
     """No model is configured for the agents."""
 
 
-def build_model(project: Path, provider: str | None = None, model: str | None = None) -> BaseChatModel:
+def build_model(project: Path, provider: str | None = None, model: str | None = None, *, effort: str | None = None) -> BaseChatModel:
     """The chat model the agents run on: ``--provider``/``--model``, else the project's and the user's choice.
 
     The choice follows the drafting model (``[compiler]`` in contexer.toml,
     then ``contexer setup``, then the first key found). A model known to be
     unable to call tools (the provider lists it so, or ``contexer setup``
     measured it) is refused here, before anything starts.
+
+    ``effort`` (``[agents] effort``) is sent only when the model's record says it is taken; otherwise
+    the model is built without it and ``contexer doctor`` says so. Never an error: a provider that
+    does not know the parameter would refuse every call.
     """
     from contexer.cli.gate_cli import compiler_llm
     from contexer.config.settings import load_config
@@ -124,7 +128,7 @@ def build_model(project: Path, provider: str | None = None, model: str | None = 
     choice = resolve_model(provider, model, config)
     record = require_tools(choice.spec.id, choice.model, api_key=choice.api_key, base_url=choice.base_url)
     remember(record, choice.base_url)  # `capabilities_of(model)` gives it back to whoever runs an agent on the model
-    return chat_model(provider, choice.model, config=config)
+    return chat_model(provider, choice.model, config=config, effort=effort if effort and record.reasoning_effort.value else None)
 
 
 def on_app_started(running: RunningApp) -> None:

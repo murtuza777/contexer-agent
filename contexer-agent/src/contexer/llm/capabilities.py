@@ -19,12 +19,13 @@ Nothing here makes a model request; looking a model up is one read of the provid
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, replace
 from datetime import date
 from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar
 
 from contexer.llm import discovery
-from contexer.llm.catalog import MEASURED_MODELS, provider_spec
+from contexer.llm.catalog import MEASURED_MODELS, ProviderSpec, is_azure, provider_spec
 
 if TYPE_CHECKING:
     import httpx
@@ -61,6 +62,9 @@ class ModelCapabilities:
     input_usd_per_mtok: Fact[float | None] = Fact(None)
     output_usd_per_mtok: Fact[float | None] = Fact(None)
     cached_input_usd_per_mtok: Fact[float | None] = Fact(None)
+    # Whether a reasoning effort can be sent with the agents' requests (see `_takes_effort`). Not one of the
+    # rows: `contexer doctor` says it beside the agent that asks for an effort.
+    reasoning_effort: Fact[bool] = Fact(False)
 
     def rows(self) -> list[tuple[str, str, str]]:
         """Each capability as (name, value, where it came from), for ``contexer doctor`` and ``contexer setup``."""
@@ -104,11 +108,54 @@ def model_capabilities(
     record = ModelCapabilities(provider=spec.id, model=model)
     record = _with_measured(record, endpoint)
     if spec.protocol == "anthropic":
-        return replace(record, native_tools=Fact(True, "catalogue", "every Claude model on Anthropic's API accepts tools"))
+        return replace(
+            record,
+            native_tools=Fact(True, "catalogue", "every Claude model on Anthropic's API accepts tools"),
+            reasoning_effort=_takes_effort(spec, model, endpoint, None),
+        )
     info = next((m for m in models if m.id == model), None) if models is not None else None
     if models is None:
         info = _catalogue_row(spec.id, model, api_key or spec.key(), endpoint, transport)
+    record = replace(record, reasoning_effort=_takes_effort(spec, model, endpoint, info))
     return _with_catalogue(record, info, f"{spec.label}'s model list") if info is not None else record
+
+
+# -- reasoning effort ----------------------------------------------------------------------------------
+
+_RULE = "a rule on the model's name, not a measurement"
+# OpenAI's reasoning models up to GPT-5.2, by their own name or a dated snapshot of it. An Azure deployment
+# counts only when it is named after its model.
+_OPENAI_TAKES_EFFORT = re.compile(r"^(o1|o3|o3-mini|o4-mini|gpt-5(-mini|-nano)?|gpt-5\.[12])(-\d{4}-\d{2}-\d{2})?$")
+_OPENAI_REFUSES_EFFORT_WITH_TOOLS = re.compile(r"^gpt-(5\.[4-9]|[6-9])")
+# The Claude models langchain-anthropic's model table (1.7.10) lists effort levels for: Opus from 4.5,
+# Sonnet from 4.6, Fable. A test holds this against the table of the installed version.
+_CLAUDE_TAKES_EFFORT = re.compile(r"^claude-(opus-(4-[5-9]|[5-9])|sonnet-(4-[6-9]|[5-9])|fable-\d)")
+
+
+def _takes_effort(spec: ProviderSpec, model: str, endpoint: str, info: discovery.ModelInfo | None) -> Fact[bool]:
+    """Whether ``[agents] effort`` can be sent with this model's requests. Yes only where it is known to be taken.
+
+    For OpenRouter this is what its model list says (``reasoning`` among the supported parameters). For
+    OpenAI, Azure and Anthropic no list says it, so it is a rule on the provider and the model's name
+    and not a measurement: a model the rule does not know gets "no", and so does every other provider,
+    because a provider that does not know the parameter may refuse the whole request.
+
+    One "no" is a refusal, not a gap: from GPT-5.4 on, OpenAI's Chat Completions refuses a request that
+    has both tools and an effort, and every agent here calls tools on Chat Completions (``llm/chat.py``).
+    """
+    name = model.lower()
+    if spec.id == "openrouter":
+        parameters = info.raw.get("supported_parameters") if info is not None else None
+        if isinstance(parameters, list):
+            return Fact("reasoning" in parameters, "catalogue", f"{spec.label}'s model list")
+        return Fact(False, "assumed", f"{spec.label}'s model list does not say")
+    if spec.protocol == "anthropic":
+        return Fact(bool(_CLAUDE_TAKES_EFFORT.match(name)), "assumed", _RULE)
+    if spec.id == "azure" or is_azure(endpoint) or (spec.id == "openai" and endpoint == spec.base_url):
+        if _OPENAI_REFUSES_EFFORT_WITH_TOOLS.match(name):
+            return Fact(False, "assumed", f"{_RULE}: from GPT-5.4 on, Chat Completions refuses tool calls sent with an effort")
+        return Fact(bool(_OPENAI_TAKES_EFFORT.match(name)), "assumed", _RULE)
+    return Fact(False, "assumed", f"{spec.label} is not known to take one")
 
 
 def _catalogue_row(

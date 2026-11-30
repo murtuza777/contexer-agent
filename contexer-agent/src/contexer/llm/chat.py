@@ -95,15 +95,18 @@ def chat_model(
     max_tokens: int | None = None,
     timeout: float = DEFAULT_REQUEST_TIMEOUT,
     http_async_client: httpx.AsyncClient | None = None,
+    effort: str | None = None,
 ) -> BaseChatModel:
     """A tool-calling chat model for ``provider``. Building it makes no network call.
 
     ``http_async_client`` replaces the HTTP client of an OpenAI-compatible
-    model; tests use it to replay recorded replies.
+    model; tests use it to replay recorded replies. ``effort``: see :func:`chat_model_from`.
     """
     config = config or load_config()
     choice = resolve_model(provider, model, config)
-    return chat_model_from(choice, config=config, max_tokens=max_tokens, timeout=timeout, http_async_client=http_async_client)
+    return chat_model_from(
+        choice, config=config, max_tokens=max_tokens, timeout=timeout, http_async_client=http_async_client, effort=effort
+    )
 
 
 def chat_model_from(
@@ -113,10 +116,20 @@ def chat_model_from(
     max_tokens: int | None = None,
     timeout: float = DEFAULT_REQUEST_TIMEOUT,
     http_async_client: httpx.AsyncClient | None = None,
+    effort: str | None = None,
 ) -> BaseChatModel:
-    """A chat model for exactly this provider, model, key and endpoint (``contexer setup`` has them before they are saved)."""
+    """A chat model for exactly this provider, model, key and endpoint (``contexer setup`` has them before they are saved).
+
+    ``effort`` (low, medium, high) is how hard a reasoning model thinks, sent under the provider's own
+    name: ``reasoning_effort`` to OpenAI and Azure, ``reasoning.effort`` to OpenRouter and
+    ``output_config.effort`` to Anthropic. A provider with no known name for it is sent nothing. Whether
+    this *model* takes it is not checked here: the caller asks the model's record first
+    (``ModelCapabilities.reasoning_effort``), as ``build_model`` does. None changes nothing in the request.
+    """
     config = config or load_config()
     if choice.spec.protocol == "anthropic":
+        # `output_config` and not the class's `effort`: that one also switches adaptive thinking on.
+        asked: dict[str, Any] = {"output_config": {"effort": effort}} if effort else {}
         # `model` and `max_tokens` are the documented names; the class declares them as aliases.
         return _anthropic_class()(
             model=choice.model,  # pyright: ignore[reportCallIssue]
@@ -124,9 +137,13 @@ def chat_model_from(
             max_tokens=max_tokens or 8192,  # pyright: ignore[reportCallIssue]
             timeout=timeout,
             max_retries=2,
+            **asked,
         )
 
+    native = choice.spec.id in ("openai", "azure") or is_azure(choice.base_url)
     extras: dict[str, Any] = {}
+    if effort and native:
+        extras["reasoning_effort"] = effort
     if choice.spec.id == "openrouter":
         headers = {"X-Title": config.openrouter_app_name or "Contexer"}
         if config.openrouter_site_url:
@@ -140,6 +157,8 @@ def chat_model_from(
         # One id for every call this model object makes (an agent's run): OpenRouter keeps the calls of a
         # session on the provider that holds their cached prompt.
         body["session_id"] = uuid.uuid4().hex
+        if effort:
+            body["reasoning"] = {"effort": effort}  # OpenRouter's one name for it, whichever model answers
         extras["extra_body"] = body
     if http_async_client is not None:
         extras["http_async_client"] = http_async_client
@@ -147,7 +166,7 @@ def chat_model_from(
         extras["max_tokens"] = max_tokens
     # OpenAI renamed max_tokens to max_completion_tokens, and Azure's models refuse the old name;
     # the other providers still take max_tokens.
-    cls = _openai_class(native=choice.spec.id in ("openai", "azure") or is_azure(choice.base_url))
+    cls = _openai_class(native=native)
     return cls(
         model=choice.model,
         api_key=choice.api_key,  # type: ignore[arg-type]
@@ -264,6 +283,19 @@ def describe_model(model: Any) -> str:
     inner = getattr(model, "bound", model)
     name = getattr(inner, "model_name", None) or getattr(inner, "model", None)
     return f"model '{name}'" if isinstance(name, str) and name else f"model {type(inner).__name__}"
+
+
+def effort_of(model: Any) -> str | None:
+    """The reasoning effort a built chat model sends with every request, or None when it sends none."""
+    inner = getattr(model, "bound", model)
+    body, output = getattr(inner, "extra_body", None), getattr(inner, "output_config", None)
+    reasoning = body.get("reasoning") if isinstance(body, dict) else None
+    sent = (
+        getattr(inner, "reasoning_effort", None)
+        or (reasoning.get("effort") if isinstance(reasoning, dict) else None)
+        or (output.get("effort") if isinstance(output, dict) else None)
+    )
+    return sent if isinstance(sent, str) else None
 
 
 def uses_free_requests(model: Any) -> bool:

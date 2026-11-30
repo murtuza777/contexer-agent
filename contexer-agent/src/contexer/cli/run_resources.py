@@ -65,8 +65,9 @@ def crew_models(
     default_provider: str | None = None,
     agents: tuple[str, ...] = CREW_AGENTS,
 ) -> dict[str, Any]:
-    """A model for each of ``agents`` the project names one for; the others use the default.
+    """A model for each of ``agents`` the project names a model or an effort for; the others use the default.
 
+    An agent with an effort and no model of its own gets the default model built with that effort.
     A model that cannot be built raises :class:`AgentSettingError`. It used to be a warning and
     the default model: a project that asked for a cheap model was then billed for the other one.
     """
@@ -76,14 +77,17 @@ def crew_models(
     models: dict[str, Any] = {}
     for name in agents:
         chosen = config.agents.for_agent(name)
-        if not chosen.model:
+        effort = config.agents.effort_for(name)
+        if not chosen.model and not effort:
             continue
+        # With no model named, the default one is chosen as `crew_model` chooses it, not `default_provider`'s own default.
+        provider = (chosen.provider or default_provider) if chosen.model else None
+        asked: dict[str, Any] = {"effort": effort} if effort else {}  # no effort: the call is the one made before
         try:
-            models[name] = test_cli.build_model(project, chosen.provider or default_provider, chosen.model)
+            models[name] = test_cli.build_model(project, provider, chosen.model, **asked)
         except (LLMError, ValueError) as exc:
-            raise AgentSettingError(
-                f"[agents.{name}] in contexer.toml names the model '{chosen.model}', which cannot be used: {exc}"
-            ) from exc
+            what = f"names the model '{chosen.model}', which" if chosen.model else f'asks for effort = "{effort}" on the default model, which'
+            raise AgentSettingError(f"[agents.{name}] in contexer.toml {what} cannot be used: {exc}") from exc
     return models
 
 
