@@ -650,6 +650,27 @@ measured: `gpt-5.4` on Azure, with tools. If a provider refuses the
 setting anyway, the first call is repeated without it and the agent goes
 on at the provider's default; its transcript says `effort_refused`.
 
+**Cached input.** A provider that has seen the start of a prompt before
+reads it from its cache and charges less for it. Contexer helps where it
+can: on Anthropic it marks each agent's tools and system prompt for
+caching, and on OpenAI and Azure, which cache by themselves, it sends a
+`prompt_cache_key` so that one agent's requests in one project reach the
+same cache. The key is a short hash, the same on every run; it holds no
+part of your project's path or text. If your prices are set by hand, say
+what cached input costs too:
+
+```toml
+[agents]
+input_usd_per_mtok = 2.50
+output_usd_per_mtok = 15.00
+cached_input_usd_per_mtok = 0.25   # optional; without it cached input is priced as input
+```
+
+Without the three rates, each call is priced from its model's own record,
+cached input at the cached price when the record has one. Input written
+to Anthropic's cache is priced at 1.25 times the input price; on every
+other provider a write is priced as input.
+
 **Azure.** Set `AZURE_OPENAI_API_KEY` and `AZURE_OPENAI_ENDPOINT` (ending
 in `/openai/v1`), provider `azure`, and the model is your deployment name.
 `contexer doctor` says whether the model can call tools, which the agents

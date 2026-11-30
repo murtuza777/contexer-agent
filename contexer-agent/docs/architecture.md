@@ -625,7 +625,14 @@ prompts; `tests/test_controller.py` pins what those produce.
   tokens and the total is marked as an estimate: at `[agents]
   input_usd_per_mtok` and `output_usd_per_mtok` when the project sets
   them (for every model), else at the prices in the called model's own
-  record, cached input at its cached price. With neither, cost is unknown
+  record, cached input at its cached price. `[agents]
+  cached_input_usd_per_mtok` is the cached price for every model; with
+  the pair and no cached rate, cached input is priced as input. Input
+  written to a cache is priced at 1.25 times the input price on
+  Anthropic (`budget.ANTHROPIC_CACHE_WRITE`) and as input elsewhere.
+  Read and written tokens are inside LangChain's `input_tokens` for
+  OpenAI and Anthropic, so `Budget.price` takes them out of the plain
+  input and prices each token once. With neither, cost is unknown
   and is said as "unknown", never as $0.00. `contexer run`, `contexer
   test` and `contexer issue build` refuse a dollar limit they could not
   keep before anything is spent (`budget.unenforceable`): a model with no
@@ -635,6 +642,17 @@ prompts; `tests/test_controller.py` pins what those produce.
   flag, and says the refusal on the issue). Cached input: the
   Anthropic model marks the tools and the system prompt for caching, and
   OpenRouter is sent one `session_id` per model object (`llm/chat.py`).
+  OpenAI and Azure cache by themselves from 1,024 identical leading
+  tokens; they are sent a `prompt_cache_key`, which routes the requests
+  that share it to one cache. `build_model` puts the project's part on
+  the model (`project_cache_key`: a hash of the project's path), and
+  `run_agent` sends the agent's own with each call (`agent_cache_key`:
+  that, the agent's name and a hash of its system prompt), so the key is
+  the same for an agent in a project on every run and never varies by
+  run, step or time. A refused key is dropped like a refused effort
+  (below). The trace line of a model call carries
+  `gen_ai.usage.cache_creation.input_tokens` when the provider reports
+  a write.
   A coding agent can overshoot within one turn: Claude Code
   checks its budget between its own steps, and one turn went from $2.42
   to $6.26 against a $5 limit.
@@ -667,7 +685,8 @@ prompts; `tests/test_controller.py` pins what those produce.
   refuses that pair from GPT-5.4 on, which was not measured. So a refusal
   is made harmless: when a provider answers 400 and the message names the
   parameter, the model object drops the effort, repeats that one call and
-  sends no effort again (`_drops_refused_effort`, `llm/chat.py`). The
+  sends no effort again (`_drops_refused`, `llm/chat.py`; the same
+  class drops a refused `prompt_cache_key`). The
   agent's transcript then carries `effort_refused` on its model lines.
   Any other error is raised as it came. A model named on
   `contexer test --model` runs every agent without the setting.
@@ -1870,6 +1889,7 @@ and prints the fix under each problem.
 | `[agent] escalate_after` | unset: 2, or rounds − 1 when that is less | Repair rounds in a row that did not help before the switch (at least 1, below the rounds) |
 | `[agents] max_usd` | none | One budget in USD for the coding agent and Contexer's agents together; `--max-usd` wins. Read by `run`, `test` and `issue build`. Refused at the start when part of the spend cannot be known |
 | `[agents] input_usd_per_mtok`, `output_usd_per_mtok` | none | Prices per million tokens for every model, used when the provider reports no cost. Without them a call is priced from its model's own record, when that states a price |
+| `[agents] cached_input_usd_per_mtok` | none | Price per million input tokens the provider read from its cache, for every model. Without it cached input costs what input costs under the pair, or the cached price in the model's record |
 | `[agents.<name>] model`, `provider`, `max_steps` | the default model, the agent's own cap | Per agent: `intent`, `planner`, `tester`, `challenger`, `triage`, `diagnoser`, `reviewer`. Read by `run` and `test`. `provider` needs `model`; a model that cannot be built stops the command |
 | `[agents] effort`, `[agents.<name>] effort` | none: nothing is sent | How hard a reasoning model thinks: `"low"`, `"medium"` or `"high"`; any other value is refused when the file is read. The agent's own wins over `[agents]`. Sent only to a model known to take it (OpenAI and Azure reasoning models, Claude, and what OpenRouter lists); otherwise left out, and `contexer doctor` says so. A provider that refuses it costs one repeated call, after which it is no longer sent |
 | `[review] dependency_lookup` | `true` | Whether the review asks npm or PyPI about each package a change adds. `false`: no request, no note. A misspelt key in `[review]` is an error |

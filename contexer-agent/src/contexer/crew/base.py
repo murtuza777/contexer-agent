@@ -68,7 +68,7 @@ from contexer.crew.transcript import Masker, Trace, Transcript, tracing_callback
 from contexer.crew.untrusted import UNTRUSTED_RULE
 from contexer.llm.capabilities import capabilities_of
 from contexer.llm.catalog import PROVIDERS, is_azure
-from contexer.llm.chat import clean_error, describe_model, effort_refused, tool_calling_error
+from contexer.llm.chat import agent_cache_key, clean_error, describe_model, effort_refused, tool_calling_error
 from contexer.llm.structured import CALL_ARGUMENT_KEYS, parse_json_object, parse_printed_call, strict_parameters
 
 AgentStatus = Literal["ok", "step_limit", "timeout", "invalid_output", "model_error", "budget_exhausted"]
@@ -299,9 +299,13 @@ class _Run:
             result.steps += 1
             self._drop_old_results()
             called = time.monotonic()
+            # OpenAI and Azure: this agent's own cache route. Asked at every step, because a model whose
+            # provider refused the key has stopped sending one.
+            key = agent_cache_key(self.model, spec.name, _system_prompt(spec))
+            keyed: dict[str, Any] = {"prompt_cache_key": key} if key else {}
             try:
                 reply = await self.bound.ainvoke(
-                    self.messages, config=self.config, max_tokens=spec.max_output_tokens
+                    self.messages, config=self.config, max_tokens=spec.max_output_tokens, **keyed
                 )
             except Exception as exc:
                 refused = tool_calling_error(exc, self.model)
@@ -651,8 +655,9 @@ class _Run:
         reported = reported_cost(reply) if reply is not None else None
         cached = cached_tokens(reply) if reply is not None else None
         cost = reported
+        written = cache_write_tokens(reply) if reply is not None else None
         if self.budget is not None and reply is not None:
-            cost = self.budget.cost_of(tokens_in, tokens_out, reported, self.model, cached or 0)
+            cost = self.budget.cost_of(tokens_in, tokens_out, reported, self.model, cached or 0, written or 0)
         metadata = (reply.response_metadata if reply is not None else None) or {}
         answered = metadata.get("model_name") or metadata.get("model")
         finish = _finish_reason(reply) if reply is not None else ""
@@ -666,6 +671,7 @@ class _Run:
             "gen_ai.usage.output_tokens": tokens_out,
             # None: the provider did not say. That is not the same as nothing cached.
             "gen_ai.usage.cache_read.input_tokens": cached,
+            "gen_ai.usage.cache_creation.input_tokens": written,
             "gen_ai.response.finish_reasons": [finish] if finish else [],
             "contexer.step": self.result.steps,
             "contexer.seconds": _elapsed(called),
@@ -705,6 +711,7 @@ class _Run:
                 cost,
                 model=self.model,
                 cached_in=cached_tokens(reply) or 0,
+                cache_write=cache_write_tokens(reply) or 0,
             )
         if cost is not None:
             self.result.cost_usd = (self.result.cost_usd or 0.0) + cost
@@ -719,6 +726,19 @@ def cached_tokens(reply: AIMessage) -> int | None:
     details: Any = (reply.usage_metadata or {}).get("input_token_details") or {}
     cached = details.get("cache_read")
     return cached if isinstance(cached, int) and not isinstance(cached, bool) else None
+
+
+def cache_write_tokens(reply: AIMessage) -> int | None:
+    """How many of the reply's input tokens the provider wrote to its cache; None when it did not say.
+
+    Part of ``input_tokens`` too. LangChain's ``cache_creation`` is OpenAI's ``cache_write_tokens``
+    (GPT-5.6 and later) and Anthropic's ``cache_creation_input_tokens``; when Anthropic says how long
+    the write lives, langchain-anthropic moves the count to a key per lifetime and sets the plain one to 0.
+    """
+    details: Any = (reply.usage_metadata or {}).get("input_token_details") or {}
+    counts = [details.get(key) for key in ("cache_creation", "ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")]
+    said = [count for count in counts if isinstance(count, int) and not isinstance(count, bool)]
+    return sum(said) if said else None
 
 
 def reported_cost(reply: AIMessage) -> float | None:
