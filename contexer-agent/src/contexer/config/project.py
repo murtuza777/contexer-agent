@@ -174,6 +174,19 @@ class AgentSettings(BaseModel):
     max_repair_rounds: int = 2
     budget_usd: float | None = None
     turn_timeout: float = 900.0
+    # A stronger model, in the form the agent takes, for what `model` could not fix: the run switches to it
+    # once, after `escalate_after` repair rounds in a row that did not raise the best score (graph/facts.py).
+    # Unset, escalate_after is 2, or less when the run has too few rounds for that (cli/run_resources.py:
+    # escalate_after_for); a number written here is taken as written.
+    escalate_model: str | None = None
+    escalate_after: int | None = Field(default=None, ge=1)
+
+    @field_validator("escalate_model")
+    @classmethod
+    def _names_a_model(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("names no model: give the stronger model's name, or remove the line")
+        return value.strip() if value is not None else None
 
 
 class AuthSettings(BaseModel):

@@ -54,7 +54,7 @@ from contexer.crew.planner import DEFAULT_MAX_STEPS as DEFAULT_PLANNER_STEPS
 from contexer.crew.planner import plan_task, task_brief_section
 from contexer.crew.reviewer import DEFAULT_REVIEW_STEPS, review, review_repair_prompt
 from contexer.crew.triage import DEFAULT_MAX_STEPS as DEFAULT_TRIAGE_STEPS
-from contexer.crew.triage import MOVE_LABELS, AttemptView, Situation, triage
+from contexer.crew.triage import MOVE_LABELS, AttemptView, Situation, TriageDecision, legal_moves, triage
 from contexer.crew.untrusted import quoted_goal
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.gate.decision import decide
@@ -74,6 +74,7 @@ from contexer.graph.facts import (
     _stale,
     _tried,
     _used,
+    escalation_due,
 )
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
@@ -217,6 +218,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             best=held,
             best_score=CARRIED_SCORE if held is not None else UNSCORED,
             last_signatures=[],
+            stalled=0,  # repairs that did not help under the old checks say nothing about the model under these
             # A pass under the old checks is not a pass under these. The review's set-aside pass is dropped
             # with it, or a later attempt that fails the new checks would be undone back to "passed".
             review_passed=None,
@@ -338,14 +340,15 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         n = state.get("n", 0) + 1
         fresh = state.get("fresh", True)
         doing = "implementing" if n == 1 else "repairing"
+        coder = ctx.coder(state, n)  # the second model's agent, from the attempt the run switched at
         _announce_checks(ctx)
-        ctx.detail("attempt-start", n=n, doing=doing, fresh=bool(fresh and n > 1), agent=ctx.agent.describe())
-        ctx.event("phase", f"Attempt {n}: {doing}{' (fresh session)' if fresh and n > 1 else ''} with {ctx.agent.describe()}")
+        ctx.detail("attempt-start", n=n, doing=doing, fresh=bool(fresh and n > 1), agent=coder.describe())
+        ctx.event("phase", f"Attempt {n}: {doing}{' (fresh session)' if fresh and n > 1 else ''} with {coder.describe()}")
         # Every prompt to the coding agent passes here: the first instruction, a repair, a restated job. What is
         # sent is masked, and the same text is kept as evidence in the run folder (never in a snapshot or a hand-off).
         sent = masked_for_agent(state["prompt"], ctx.secrets())
         write_whole(ctx.attempt_dir(n).path / PROMPT_FILE, sent)
-        turn = await ctx.agent.run_turn(
+        turn = await coder.run_turn(
             ctx.project,
             sent,
             session_id=None if fresh else state.get("session_id"),
@@ -374,6 +377,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             n=n,
             kind="implement" if n == 1 else "repair",
             fresh_session=state.get("fresh", True),
+            model=ctx.coder(state, n).model,
             agent=turn,
             snapshot=snapshot,
             changed_files=changed,
@@ -523,8 +527,11 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         current = state["current"]
         reverted_from: int | None = None
         usable = result.decision.outcome != "error"  # an app that does not start is never kept
+        # Repairs in a row that did not raise the best score: what the switch to a second model is decided on.
+        stalled = state.get("stalled", 0) + 1 if n > 1 else 0
         if usable and attempt.score > best_score:
             best, best_score = n, attempt.score
+            stalled = 0
         elif best is not None and attempt.score < best_score:
             ctx.shadow.restore(snapshots[str(best)])
             attempt.reverted_to = best
@@ -543,6 +550,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             reverted_from=reverted_from,
             repeats={**state.get("repeats", {}), str(n): repeated},
             last_signatures=sorted(sigs),
+            stalled=stalled,
         )
         if n > ctx.settings.max_repair_rounds:
             only_unverified = result.decision.refuted == 0 and result.decision.outcome == "needs_action"
@@ -624,7 +632,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             return {"correction": correction, "move": ""}
         n = state["n"]
         situation = _situation(ctx, state)
-        decision = await triage(
+        switch = _switch_models(ctx, state, situation)
+        decision = switch or await triage(
             situation,
             ctx.model_for("triage"),
             run_dir=ctx.run.path,
@@ -636,6 +645,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             "move": decision.move,
             "decisions": [*state.get("decisions", []), decision.model_dump(mode="json")],
         }
+        if switch is not None:
+            updates["escalated_at"] = n + 1
         if decision.source == "model" or decision.rejected:
             updates["agents"] = _used(state, "triage", decision, _cost(ctx, decision))
         if decision.rejected:
@@ -720,6 +731,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             app_error=app_error,
             fresh_session=state.get("fresh", False),
             others=ctx.others,
+            # The second model starts where the first did: with the Planner's brief after the instruction.
+            brief=state.get("brief", "") if state.get("escalated_at") == n + 1 else "",
         )
         updates: dict[str, Any] = {}
         failures = _failures(shown)
@@ -1051,6 +1064,27 @@ def _situation(ctx: RunContext, state: LoopState) -> Situation:
         findings=findings,
     )
 
+
+
+def _switch_models(ctx: RunContext, state: LoopState, situation: Situation) -> TriageDecision | None:
+    """The decision to give the next turn to the second coding model, or None when that is not due.
+
+    Code decides it and no model is asked: a Triage model that saw the same repairs fail would end the run
+    one turn before the model that was set aside for exactly this. The switch is a fresh approach (a new
+    session on the files as keep-best left them), so it is taken only where that move is allowed: with a
+    round and money left.
+    """
+    stronger = ctx.escalation
+    if stronger is None or not escalation_due(state, ctx.settings.escalate_after):
+        return None
+    if "fresh_approach" not in legal_moves(situation):
+        return None
+    repairs = state.get("stalled", 0)
+    reason = (
+        f"Switching the coding agent to {stronger.model or stronger.describe()} after {repairs} "
+        f"repair{'' if repairs == 1 else 's'} that did not help; the next turn starts a new session."
+    )
+    return TriageDecision(move="fresh_approach", reason=reason, attempt=state["n"])
 
 
 def _gate(ctx: RunContext, n: int | None, stale: set[str] | None = None) -> GateDecision | None:

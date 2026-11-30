@@ -72,6 +72,7 @@ _EDIT_TOOLS = {"Edit", "MultiEdit", "Write", "NotebookEdit"}
 
 class ClaudeCodeAgent(CodingAgentAdapter):
     name = "claude-code"
+    sets_model = True  # --model
 
     def __init__(
         self,

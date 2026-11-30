@@ -51,6 +51,9 @@ class CodingAgentAdapter(ABC):
     reports_cost: bool = True
     # The model the adapter tells its agent to use. None: the agent's own default, which Contexer does not know.
     model: str | None = None
+    # Whether Contexer chooses the agent's model (it passes one on each turn). Only then can a run switch
+    # to a second model; an adapter that does not say so is taken not to.
+    sets_model: bool = False
     _in_flight: set[ProcessTree] | None = None
 
     @abstractmethod

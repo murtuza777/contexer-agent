@@ -28,6 +28,16 @@ def _dump(attempts: list[Attempt]) -> list[dict[str, Any]]:
     return [a.model_dump(mode="json") for a in attempts]
 
 
+def escalation_due(state: LoopState, after: int) -> bool:
+    """Whether the next coding turn goes to the second model: ``after`` repairs in a row did not help, and the run has not switched yet.
+
+    A repair "did not help" when it did not raise the best score (``score`` in ``nodes.py`` counts them in
+    ``stalled``). The same number keep-best compares, so a repair that was reverted, one that failed in the
+    same way and one that only moved the failure elsewhere all count; one more check proven does not.
+    """
+    return state.get("escalated_at") is None and state.get("stalled", 0) >= after
+
+
 def _check_rows(result: RunResult, contract_id: str) -> list[dict[str, Any]]:
     """This run's own checks with their verdicts and what the browser saw, in the contract's order."""
     rows: list[dict[str, Any]] = []

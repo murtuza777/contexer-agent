@@ -82,6 +82,8 @@ class RunContext:
     intents: IntentStore
     runner: CheckRunner
     on_event: EventFn
+    # The same coding agent on a stronger model, for what `agent` could not fix. None: the run has one model.
+    escalation: CodingAgentAdapter | None = None
     repo: RepositoryContext | None = None
     on_detail: DetailFn | None = None
     url: str | None = None
@@ -112,6 +114,11 @@ class RunContext:
 
     def model_for(self, agent: str) -> BaseChatModel | None:
         return self.models.get(agent) or self.model
+
+    def coder(self, state: Mapping[str, Any], n: int) -> CodingAgentAdapter:
+        """The coding agent attempt ``n`` is built with: the second one from the attempt the run switched at."""
+        at = state.get("escalated_at")
+        return self.escalation if self.escalation is not None and at is not None and n >= at else self.agent
 
     def secrets(self) -> list[str]:
         """What no agent of this run may be sent: the passwords and codes ``[auth]`` types, and the keys in the environment.

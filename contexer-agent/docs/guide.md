@@ -568,6 +568,48 @@ Two different things use a model:
 | Contexer's agents | Intent, Planner, Tester, Challenger, Triage, Diagnoser, Reviewer | `contexer setup`, or `[compiler]` and `[agents]` in `contexer.toml` |
 | The coding agent | Claude Code, Codex or OpenCode, with its own model | `--agent`, `--model`, or `[agent]` |
 
+The coding agent can have a second, stronger model that is used only for
+what the first could not fix:
+
+```toml
+[agent]
+name = "claude-code"
+model = "haiku"            # every run starts here
+escalate_model = "opus"    # the model for what the first could not fix
+escalate_after = 2         # repair rounds in a row that did not help (optional, at least 1)
+max_repair_rounds = 4      # the switch adds no round: it needs more rounds than escalate_after
+```
+
+`escalate_model` alone is enough. With no `escalate_after` the count is
+2, lowered when the run has too few rounds for that so the last round is
+the second model's: with the default 2 repair rounds the first model
+gets the first attempt and one repair, and the second model gets the
+last round.
+
+A repair "did not help" when it did not raise the best score of the run
+(section 5.3, *Keep the best*): one more check proven counts as help, the
+same failure again does not. After `escalate_after` such repairs in a
+row, the next turn goes to `escalate_model` in a new session, with the
+first instruction, the Planner's brief and what the browser saw for the
+checks that still fail, on the files keep-best left (the best attempt, or
+a later one that scored the same). The run says so
+in one line and stays on that model until it ends; it switches at most
+once. Code decides this, never a model, and a check replayed in the
+browser still decides whether the work is proven. The round limit and
+the budgets hold as before. `run.json` records the model of each attempt,
+and `escalated_at`, the first attempt of the second model.
+
+`escalate_model` is written the way the agent takes a model (`--model`
+for Claude Code and Codex, `provider/model` for OpenCode). A run is
+refused before anything is spent, with exit code 2, when it is the model
+the run starts on, when the agent's model is not Contexer's to choose,
+when an `escalate_after` you wrote is not below the number of repair
+rounds, or when the run has fewer than 2 repair rounds: the second model
+would never get a turn, and the message says which number to change.
+`contexer doctor` and the head of a run show the pair with the count the
+run uses. `contexer run --resume` continues on the model the run had
+reached.
+
 Each of Contexer's agents can have its own model and step cap, so the
 cheap decisions can go to a small model:
 

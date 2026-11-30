@@ -43,12 +43,17 @@ class RunSettings(BaseModel):
     review: bool = True
     # Step caps for Contexer's own agents, by name ("diagnoser", "reviewer"); the agent's default when absent.
     agent_steps: dict[str, int] = Field(default_factory=dict)
+    # With a second coding agent given to the run: how many repair rounds in a row may fail to raise the
+    # best score before the run switches to it ([agent] escalate_after).
+    escalate_after: int = 2
 
 
 class Attempt(BaseModel):
     n: int
     kind: Literal["implement", "repair"]
     fresh_session: bool
+    # The model the coding agent was told to use for this attempt. None: its own default, or an older run.json.
+    model: str | None = None
     agent: AgentTurn
     snapshot: str
     changed_files: list[str] = Field(default_factory=list)
@@ -70,6 +75,10 @@ class RunOutcome(BaseModel):
     # The model the coding agent was told to use ([agent] model, --model, CONTEXER_AGENT_MODEL). None: its own
     # default, which Contexer does not know; also in a run.json written before this was recorded.
     agent_model: str | None = None
+    # The stronger model the run could switch to ([agent] escalate_model), and the first attempt built with
+    # it. `escalated_at` is None when the run never switched; both are None when no second model was set.
+    escalate_model: str | None = None
+    escalated_at: int | None = None
     terminal: TerminalState
     reason: str = ""
     attempts: list[Attempt] = Field(default_factory=list)
