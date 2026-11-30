@@ -8,7 +8,8 @@ and ``run_agent`` asks it before every model call.
 Tokens are always counted. Cost is counted when the provider reports a price
 per call. A call it did not price is priced from its tokens, and the total
 is then marked as an estimate: at the rates the project gives (``[agents]
-input_usd_per_mtok`` / ``output_usd_per_mtok``), which apply to every model,
+input_usd_per_mtok`` / ``output_usd_per_mtok``, and ``cached_input_usd_per_mtok``
+for the input a provider read from its cache), which apply to every model,
 else at the prices in the record of the model that was called
 (``llm/capabilities.py``), so two models are each billed at their own. With
 none of these, cost stays unknown and a cost limit never triggers, which is
@@ -32,6 +33,21 @@ from contexer.llm.capabilities import capabilities_of
 DEFAULT_MAX_TOKENS = 1_500_000
 # Providers that say what each call cost in its reply (``crew/base.py: reported_cost``).
 _REPORTS_COST = frozenset({"openrouter"})
+# Anthropic bills input it writes to its 5-minute cache at 1.25 times the input price ("Prompt caching"
+# in Anthropic's documentation: "5-minute cache write tokens are 1.25 times the base input tokens price").
+# The 5-minute cache is the only one Contexer asks for (``llm/chat.py: _CACHE_MARKER``).
+ANTHROPIC_CACHE_WRITE = 1.25
+
+
+def _write_rate(rate_in: float, model: Any) -> float:
+    """What a million input tokens written to the cache cost on ``model``, given what plain input costs.
+
+    Known for Anthropic only. For every other provider a write is priced as input: OpenAI and Azure
+    report writes from GPT-5.6 on, and no price for one is in a model's record.
+    """
+    if model is not None and capabilities_of(model).provider == "anthropic":
+        return rate_in * ANTHROPIC_CACHE_WRITE
+    return rate_in
 
 
 class Budget:
@@ -45,12 +61,14 @@ class Budget:
         max_total_usd: float | None = None,
         input_usd_per_mtok: float | None = None,
         output_usd_per_mtok: float | None = None,
+        cached_input_usd_per_mtok: float | None = None,
     ) -> None:
         self.max_tokens = max_tokens
         self.max_cost_usd = max_cost_usd
         self.max_total_usd = max_total_usd
         self.input_usd_per_mtok = input_usd_per_mtok
         self.output_usd_per_mtok = output_usd_per_mtok
+        self.cached_input_usd_per_mtok = cached_input_usd_per_mtok
         self.tokens_in = 0
         self.tokens_out = 0
         self.cost_usd: float | None = None
@@ -63,52 +81,73 @@ class Budget:
     def tokens(self) -> int:
         return self.tokens_in + self.tokens_out
 
-    def _rates(self, model: Any) -> tuple[float, float, float] | None:
-        """US dollars per million tokens of input, output and cached input for a call to ``model``; None when nobody says.
+    def _rates(self, model: Any) -> tuple[float, float, float, float] | None:
+        """US dollars per million tokens of input, output, cached input and input written to the cache for a call to ``model``.
 
-        The project's rates are an override and apply to every model. Without them the model's own
-        record is asked, and only a record that states both prices counts: half a price is no price.
-        Cached input costs what the record says. Where nobody says (the project's pair has no cached
-        rate), it is priced as input, so an estimate errs upward.
+        None when nobody says. The project's pair is an override and applies to every model. Without
+        it the model's own record is asked, and only a record that states both prices counts: half a
+        price is no price. Cached input costs the project's cached rate, else what the record says
+        when the record's prices are the ones used. Where nobody says (the project's pair with no
+        cached rate beside it), it is priced as input, so an estimate errs upward. A write to the
+        cache costs what the provider's rule says (``_write_rate``), else what input costs.
         """
         if self.input_usd_per_mtok is not None or self.output_usd_per_mtok is not None:
-            rate_in = self.input_usd_per_mtok or 0.0
-            return rate_in, self.output_usd_per_mtok or 0.0, rate_in
-        if model is None:
+            rate_in, rate_out, cached = self.input_usd_per_mtok or 0.0, self.output_usd_per_mtok or 0.0, None
+        elif model is None:
             return None
-        record = capabilities_of(model)
-        listed_in, listed_out = record.input_usd_per_mtok.value, record.output_usd_per_mtok.value
-        if listed_in is None or listed_out is None:
-            return None
-        cached = record.cached_input_usd_per_mtok.value
-        return listed_in, listed_out, listed_in if cached is None else cached
+        else:
+            record = capabilities_of(model)
+            listed_in, listed_out = record.input_usd_per_mtok.value, record.output_usd_per_mtok.value
+            if listed_in is None or listed_out is None:
+                return None
+            rate_in, rate_out, cached = listed_in, listed_out, record.cached_input_usd_per_mtok.value
+        if self.cached_input_usd_per_mtok is not None:
+            cached = self.cached_input_usd_per_mtok
+        return rate_in, rate_out, rate_in if cached is None else cached, _write_rate(rate_in, model)
 
-    def price(self, tokens_in: int, tokens_out: int, model: Any = None, cached_in: int = 0) -> float | None:
+    def price(self, tokens_in: int, tokens_out: int, model: Any = None, cached_in: int = 0, cache_write: int = 0) -> float | None:
         """What these tokens cost at the project's rates, else at the prices of ``model``; None when neither is known.
 
-        ``cached_in`` is the part of ``tokens_in`` the provider read from its cache.
+        ``cached_in`` is the part of ``tokens_in`` the provider read from its cache, and ``cache_write``
+        the part it wrote to it. Both are inside ``tokens_in`` (LangChain's count, for OpenAI and for
+        Anthropic), so each input token is priced once: as read, as written, or as plain input.
         """
         rates = self._rates(model)
         if rates is None:
             return None
         tokens_in, tokens_out = max(0, tokens_in), max(0, tokens_out)
         cached_in = min(max(0, cached_in), tokens_in)
-        return ((tokens_in - cached_in) * rates[0] + tokens_out * rates[1] + cached_in * rates[2]) / 1_000_000
+        cache_write = min(max(0, cache_write), tokens_in - cached_in)
+        plain = tokens_in - cached_in - cache_write
+        return (plain * rates[0] + tokens_out * rates[1] + cached_in * rates[2] + cache_write * rates[3]) / 1_000_000
 
     def cost_of(
-        self, tokens_in: int, tokens_out: int, reported: float | None, model: Any = None, cached_in: int = 0
+        self,
+        tokens_in: int,
+        tokens_out: int,
+        reported: float | None,
+        model: Any = None,
+        cached_in: int = 0,
+        cache_write: int = 0,
     ) -> float | None:
         """The cost to record for a call: what the provider reported, else its price (``price``)."""
-        return reported if reported is not None else self.price(tokens_in, tokens_out, model, cached_in)
+        return reported if reported is not None else self.price(tokens_in, tokens_out, model, cached_in, cache_write)
 
     def spend(
-        self, tokens_in: int, tokens_out: int, cost_usd: float | None = None, *, model: Any = None, cached_in: int = 0
+        self,
+        tokens_in: int,
+        tokens_out: int,
+        cost_usd: float | None = None,
+        *,
+        model: Any = None,
+        cached_in: int = 0,
+        cache_write: int = 0,
     ) -> float | None:
         """Count one call to ``model``; returns the cost that was recorded for it, or None when it is not known."""
         self.tokens_in += max(0, tokens_in)
         self.tokens_out += max(0, tokens_out)
         if cost_usd is None:
-            cost_usd = self.price(tokens_in, tokens_out, model, cached_in)
+            cost_usd = self.price(tokens_in, tokens_out, model, cached_in, cache_write)
             if cost_usd is not None:
                 self.estimated = True
         if cost_usd is not None:
