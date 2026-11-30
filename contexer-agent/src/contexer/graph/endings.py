@@ -29,6 +29,7 @@ def _outcome(ctx: RunContext, state: LoopState, attempts: list[Attempt]) -> RunO
         run_id=ctx.run.run_id,
         contract_id=state.get("contract_id") or "",
         agent=ctx.agent.describe(),
+        agent_model=ctx.agent.model,
         terminal="failed_checks",
         attempts=attempts,
         cost_usd=state.get("cost_usd", 0.0),

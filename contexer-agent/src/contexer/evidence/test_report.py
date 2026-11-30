@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -50,14 +50,32 @@ class Explained(BaseModel):
 
 
 class AgentUsage(BaseModel):
-    """What one of Contexer's agents used in a run."""
+    """What one of Contexer's agents used in a run.
+
+    ``tokens_cached`` is the part of ``tokens_in`` the provider read from its cache; 0 also when the
+    provider did not say. ``model`` is the model the agent called, as it was asked for. An agent that
+    called more than one in a run has the last one here; ``trace.jsonl`` has every call. Both are
+    missing from a file written before they were recorded, which loads with these defaults.
+    """
 
     agent: str
     steps: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
+    tokens_cached: int = 0
     cost_usd: float | None = None
+    model: str | None = None
     repaired_calls: int = 0  # tool calls that ran after one was refused for its arguments; `contexer run` fills it
+
+    def add(self, used: Any, cost: float | None) -> None:
+        """Add one run of the agent: ``used`` is its result (steps, tokens, model), ``cost`` what that cost."""
+        self.steps += used.steps
+        self.tokens_in += used.tokens_in
+        self.tokens_out += used.tokens_out
+        self.tokens_cached += used.tokens_cached
+        self.model = used.model or self.model
+        if cost is not None:
+            self.cost_usd = (self.cost_usd or 0.0) + cost
 
 
 class ExplorationResult(BaseModel):

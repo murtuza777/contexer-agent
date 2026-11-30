@@ -582,6 +582,32 @@ model = "gpt-5.4-mini"
 max_steps = 8
 ```
 
+A reasoning model bills its thinking as output tokens. `effort` says how
+hard it thinks: `"low"`, `"medium"` or `"high"`, for one agent or, under
+`[agents]`, for all of them (the agent's own wins):
+
+```toml
+[agents]
+effort = "medium"
+
+[agents.triage]
+effort = "low"       # a small decision
+```
+
+With no `effort`, nothing is sent and the provider's default applies. It
+is sent only to a model known to take it: OpenAI and Azure reasoning
+models (`o1`, `o3`, `o4-mini`, and GPT from 5 on; an Azure deployment
+has to be named after its model), Claude Opus from 4.5, Sonnet from 4.6,
+Fable and Mythos from 5.2, and the models OpenRouter lists as taking
+it. For any other
+model it is left out, never an error, and `contexer doctor` shows a
+warning beside that agent.
+
+Which models take it is mostly a rule on their names. One case is
+measured: `gpt-5.4` on Azure, with tools. If a provider refuses the
+setting anyway, the first call is repeated without it and the agent goes
+on at the provider's default; its transcript says `effort_refused`.
+
 **Azure.** Set `AZURE_OPENAI_API_KEY` and `AZURE_OPENAI_ENDPOINT` (ending
 in `/openai/v1`), provider `azure`, and the model is your deployment name.
 `contexer doctor` says whether the model can call tools, which the agents

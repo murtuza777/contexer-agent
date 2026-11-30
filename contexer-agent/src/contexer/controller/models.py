@@ -67,6 +67,9 @@ class RunOutcome(BaseModel):
     run_id: str
     contract_id: str
     agent: str
+    # The model the coding agent was told to use ([agent] model, --model, CONTEXER_AGENT_MODEL). None: its own
+    # default, which Contexer does not know; also in a run.json written before this was recorded.
+    agent_model: str | None = None
     terminal: TerminalState
     reason: str = ""
     attempts: list[Attempt] = Field(default_factory=list)

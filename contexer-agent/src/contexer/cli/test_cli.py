@@ -99,13 +99,17 @@ class NoModelError(LLMError):
     """No model is configured for the agents."""
 
 
-def build_model(project: Path, provider: str | None = None, model: str | None = None) -> BaseChatModel:
+def build_model(project: Path, provider: str | None = None, model: str | None = None, *, effort: str | None = None) -> BaseChatModel:
     """The chat model the agents run on: ``--provider``/``--model``, else the project's and the user's choice.
 
     The choice follows the drafting model (``[compiler]`` in contexer.toml,
     then ``contexer setup``, then the first key found). A model known to be
     unable to call tools (the provider lists it so, or ``contexer setup``
     measured it) is refused here, before anything starts.
+
+    ``effort`` (``[agents] effort``) is sent only when the model's record says it is taken; otherwise
+    the model is built without it and ``contexer doctor`` says so. Never an error: a provider that
+    does not know the parameter would refuse every call.
     """
     from contexer.cli.gate_cli import compiler_llm
     from contexer.config.settings import load_config
@@ -124,7 +128,7 @@ def build_model(project: Path, provider: str | None = None, model: str | None = 
     choice = resolve_model(provider, model, config)
     record = require_tools(choice.spec.id, choice.model, api_key=choice.api_key, base_url=choice.base_url)
     remember(record, choice.base_url)  # `capabilities_of(model)` gives it back to whoever runs an agent on the model
-    return chat_model(provider, choice.model, config=config)
+    return chat_model(provider, choice.model, config=config, effort=effort if effort and record.reasoning_effort.value else None)
 
 
 def on_app_started(running: RunningApp) -> None:
@@ -517,7 +521,7 @@ class _Job:
             await browser.close()
 
         result.steps, result.tool_calls = tested.steps, tested.tool_calls
-        self._spent("tester", tested.steps, tested.tokens_in, tested.tokens_out, tested.cost_usd)
+        self._spent("tester", tested)
         result.tester_status, result.tester_error, result.summary = tested.status, tested.error, tested.summary
         result.questions = tested.questions
 
@@ -551,7 +555,7 @@ class _Job:
                     signed_in=self.state is not None,
                 )
             if challenged.status != "skipped":
-                self._spent("challenger", challenged.steps, challenged.tokens_in, challenged.tokens_out, challenged.cost_usd)
+                self._spent("challenger", challenged)
             report.bugs = challenged.standing
             result.set_aside = [SetAside(title=item.finding.title, reason=reason) for item, reason in challenged.set_aside]
         result.bugs = [_confirmed(item) for item in report.bugs]
@@ -583,7 +587,7 @@ class _Job:
                     budget=self.budget,
                     max_steps=self._cap("diagnoser"),
                 )
-            self._spent("diagnoser", diagnosis.steps, diagnosis.tokens_in, diagnosis.tokens_out, diagnosis.cost_usd)
+            self._spent("diagnoser", diagnosis)
             self._write_fix_prompt(failures, diagnosis.brief, spec, [w.title for w in result.works])
         elif tested.status == "model_error":
             result.outcome = "could_not_test"  # nothing can be said about an app the tester could not finish testing
@@ -673,7 +677,7 @@ class _Job:
                 secrets=self.credentials,
                 max_steps=self._cap("intent"),
             )
-        self._spent("intent", first.steps, first.tokens_in, first.tokens_out, first.cost_usd)
+        self._spent("intent", first)
         spec, checks, dropped = first.spec, first.checks, list(first.dropped)
         if first.status != "ok":
             term.note(
@@ -696,7 +700,7 @@ class _Job:
                     secrets=self.credentials,
                     max_steps=self._cap("intent"),
                 )
-            self._spent("intent", second.steps, second.tokens_in, second.tokens_out, second.cost_usd)
+            self._spent("intent", second)
             # Asked once: whatever the agent would ask now is left for `--correct`.
             spec, checks, dropped = second.spec, second.checks, dropped + list(second.dropped)
 
@@ -765,18 +769,16 @@ class _Job:
         path.write_text(text, encoding="utf-8", newline="\n")
         self.result.fix_prompt = str(path)
 
-    def _spent(self, agent: str, steps: int, tokens_in: int, tokens_out: int, cost: float | None) -> None:
+    def _spent(self, agent: str, used: Any) -> None:
+        """Count one run of an agent (``used``, its result) under its name and in the totals."""
+        cost: float | None = used.cost_usd
         usage = next((a for a in self.result.agents if a.agent == agent), None)
         if usage is None:
             usage = AgentUsage(agent=agent)
             self.result.agents.append(usage)
-        usage.steps += steps
-        usage.tokens_in += tokens_in
-        usage.tokens_out += tokens_out
-        if cost is not None:
-            usage.cost_usd = (usage.cost_usd or 0.0) + cost
-        self.result.tokens_in += tokens_in
-        self.result.tokens_out += tokens_out
+        usage.add(used, cost)
+        self.result.tokens_in += used.tokens_in
+        self.result.tokens_out += used.tokens_out
         if cost is not None:
             self.result.cost_usd = (self.result.cost_usd or 0.0) + cost
 

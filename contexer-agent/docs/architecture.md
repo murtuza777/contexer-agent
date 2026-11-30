@@ -601,6 +601,30 @@ prompts; `tests/test_controller.py` pins what those produce.
   cannot be built, an unknown provider, and a provider with no model stop
   the command before it starts. Not wired yet: the issue flow, which runs
   every agent on the default model.
+- **How hard a model thinks.** A reasoning model bills its thinking as
+  output tokens. `[agents.<name>] effort` is `"low"`, `"medium"` or
+  `"high"`, and `[agents] effort` is the default for every agent (the
+  agent's own wins). Unset, nothing is sent. It is sent only to a model
+  whose record says it is taken (`ModelCapabilities.reasoning_effort`,
+  `llm/capabilities.py`), under the provider's own name (`llm/chat.py`):
+  `reasoning_effort` to OpenAI and Azure, `reasoning.effort` to
+  OpenRouter, `output_config.effort` to Anthropic. OpenRouter's model
+  list says which models take it. For the other three it is a rule on
+  the model's name, not a measurement: OpenAI's `o1`, `o3`, `o3-mini`,
+  `o4-mini` and GPT from 5 on with no upper version (`gpt-5`,
+  `gpt-5.4-mini`; not the chat, codex and pro variants; an Azure
+  deployment counts when it is named after its model), and Claude Opus
+  from 4.5, Sonnet from 4.6, Fable and Mythos from 5.2. Every other model and provider is
+  sent nothing, and `contexer doctor` says so beside the agent. Measured:
+  an Azure `gpt-5.4` deployment took `reasoning_effort` with a function
+  tool on Chat Completions (2026-11-30). Reports say OpenAI's own API
+  refuses that pair from GPT-5.4 on, which was not measured. So a refusal
+  is made harmless: when a provider answers 400 and the message names the
+  parameter, the model object drops the effort, repeats that one call and
+  sends no effort again (`_drops_refused_effort`, `llm/chat.py`). The
+  agent's transcript then carries `effort_refused` on its model lines.
+  Any other error is raised as it came. A model named on
+  `contexer test --model` runs every agent without the setting.
 - **The estimate** (`crew/estimate.py`) is printed before a run: the most
   coding-agent turns and model calls it can make, from the caps in code.
   It is a ceiling, not a prediction.
@@ -1092,6 +1116,21 @@ replaces old tool results (above); the OTLP export leaves that line out. It hold
 result; those are in the agent's transcript under the same agent and step.
 Every line is masked. `run.json` gets each agent's count of repaired calls
 from this file when the run ends.
+
+**Usage per agent** (`evidence/test_report.py: AgentUsage`): `run.json`
+(`contexer run`) and `result.json` (`contexer test`) hold one row per agent:
+steps, tokens in and out, `tokens_cached` (the part of the input the provider
+read from its cache; 0 also when it did not say), cost, and `model`, the model
+the agent called as it was asked for. An agent that called more than one
+model in a run has the last one there; the trace has every call. Each agent's
+result carries the numbers out of `run_agent` and `AgentUsage.add` sums them.
+`run.json` also has `agent_model`, the model the coding agent was told to use
+(`--model`, `[agent] model`, `CONTEXER_AGENT_MODEL`); null when it ran on its
+own default, which Contexer does not know. A file written before these fields
+loads with 0 and null. `contexer runs --stats` shows the agents' tokens with
+the cached share of the input, added up from `run.json`; `--by model` shows
+the same share per model, added up from the trace. Both count the same
+replies, so they agree for a run that has both files.
 
 **Masking** (`crew/transcript.py: Masker`): one masker is used in five
 places.
@@ -1784,6 +1823,7 @@ and prints the fix under each problem.
 | `[agents] max_usd` | none | One budget in USD for the coding agent and Contexer's agents together; `--max-usd` wins. Read by `run`, `test` and `issue build`. Refused at the start when part of the spend cannot be known |
 | `[agents] input_usd_per_mtok`, `output_usd_per_mtok` | none | Prices per million tokens for every model, used when the provider reports no cost. Without them a call is priced from its model's own record, when that states a price |
 | `[agents.<name>] model`, `provider`, `max_steps` | the default model, the agent's own cap | Per agent: `intent`, `planner`, `tester`, `challenger`, `triage`, `diagnoser`, `reviewer`. Read by `run` and `test`. `provider` needs `model`; a model that cannot be built stops the command |
+| `[agents] effort`, `[agents.<name>] effort` | none: nothing is sent | How hard a reasoning model thinks: `"low"`, `"medium"` or `"high"`; any other value is refused when the file is read. The agent's own wins over `[agents]`. Sent only to a model known to take it (OpenAI and Azure reasoning models, Claude, and what OpenRouter lists); otherwise left out, and `contexer doctor` says so. A provider that refuses it costs one repeated call, after which it is no longer sent |
 | `[review] dependency_lookup` | `true` | Whether the review asks npm or PyPI about each package a change adds. `false`: no request, no note. A misspelt key in `[review]` is an error |
 | `[limits] tokens` | 1,500,000 | Tokens (in and out) Contexer's own agents may use in one run |
 | `[limits] cost_usd` | none | Cost limit for the same. Refused at the start when a model that will be called has no known price |

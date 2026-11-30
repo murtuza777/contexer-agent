@@ -68,7 +68,7 @@ from contexer.crew.transcript import Masker, Trace, Transcript, tracing_callback
 from contexer.crew.untrusted import UNTRUSTED_RULE
 from contexer.llm.capabilities import capabilities_of
 from contexer.llm.catalog import PROVIDERS, is_azure
-from contexer.llm.chat import clean_error, describe_model, tool_calling_error
+from contexer.llm.chat import clean_error, describe_model, effort_refused, tool_calling_error
 from contexer.llm.structured import CALL_ARGUMENT_KEYS, parse_json_object, parse_printed_call, strict_parameters
 
 AgentStatus = Literal["ok", "step_limit", "timeout", "invalid_output", "model_error", "budget_exhausted"]
@@ -129,6 +129,10 @@ class AgentResult:
     tool_calls: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
+    # The part of tokens_in the provider read from its cache. A call that did not say adds nothing.
+    tokens_cached: int = 0
+    # The model that was called, as it was asked for; None when no call was made.
+    model: str | None = None
     # What the provider reports the calls cost (OpenRouter does), else what the run's budget priced them at
     # (the project's rates, or the model's own prices); None when neither is known.
     cost_usd: float | None = None
@@ -332,6 +336,8 @@ class _Run:
                     for call in reply.invalid_tool_calls
                 ],
                 finish_reason=finish,
+                # Only when it happened: the provider refused `[agents] effort`, and the model runs at its default.
+                **({"effort_refused": dropped} if (dropped := effort_refused(self.model)) else {}),
             )
             self._trace_model(called, reply)
             if await self._handle(reply):
@@ -688,6 +694,8 @@ class _Run:
         usage = reply.usage_metadata or {}
         self.result.tokens_in += int(usage.get("input_tokens") or 0)
         self.result.tokens_out += int(usage.get("output_tokens") or 0)
+        self.result.tokens_cached += cached_tokens(reply) or 0
+        self.result.model = _model_name(self.model)
         cost = reported_cost(reply)
         if self.budget is not None:
             # The budget knows the prices: a call the provider did not price comes back priced for this model.
