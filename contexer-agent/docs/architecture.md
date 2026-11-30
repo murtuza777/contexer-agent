@@ -614,7 +614,7 @@ prompts; `tests/test_controller.py` pins what those produce.
   `o4-mini` and GPT from 5 on with no upper version (`gpt-5`,
   `gpt-5.4-mini`; not the chat, codex and pro variants; an Azure
   deployment counts when it is named after its model), and Claude Opus
-  from 4.5, Sonnet from 4.6 and Fable. Every other model and provider is
+  from 4.5, Sonnet from 4.6, Fable and Mythos from 5.2. Every other model and provider is
   sent nothing, and `contexer doctor` says so beside the agent. Measured:
   an Azure `gpt-5.4` deployment took `reasoning_effort` with a function
   tool on Chat Completions (2026-11-30). Reports say OpenAI's own API

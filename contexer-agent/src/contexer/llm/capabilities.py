@@ -130,9 +130,11 @@ _RULE = "a rule on the model's name, not a measurement"
 _OPENAI_TAKES_EFFORT = re.compile(
     r"^(o1|o3|o3-mini|o4-mini|gpt-([5-9]|\d\d)(\.\d+)?(-(?!chat|codex|pro)[a-z]+)?)(-\d{4}-\d{2}-\d{2})?$"
 )
-# The Claude models langchain-anthropic's model table (1.7.10) lists effort levels for: Opus from 4.5,
-# Sonnet from 4.6, Fable. A test holds this against the table of the installed version.
-_CLAUDE_TAKES_EFFORT = re.compile(r"^claude-(opus-(4-[5-9]|[5-9])|sonnet-(4-[6-9]|[5-9])|fable-\d)")
+# The Claude families langchain-anthropic's model table lists effort levels for, each from the version it
+# starts at and with no upper one: Opus from 4.5, Sonnet from 4.6, Fable, and Mythos from 5.2 (the table
+# of 1.7.10 lists none for Mythos 5 and 5.1). Haiku has none. A test holds every yes against the table of
+# the installed version.
+_CLAUDE_TAKES_EFFORT = re.compile(r"^claude-(opus-(4-[5-9]|[5-9])|sonnet-(4-[6-9]|[5-9])|fable-\d|mythos-(5-[2-9]|[6-9]))")
 
 
 def _takes_effort(spec: ProviderSpec, model: str, endpoint: str, info: discovery.ModelInfo | None) -> Fact[bool]:

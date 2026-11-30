@@ -126,12 +126,51 @@ def test_an_openai_name_behind_another_endpoint_is_not_assumed_to_take_it(no_cat
     assert model_capabilities("custom", "gpt-5", api_key="k", base_url=AZURE_ENDPOINT).reasoning_effort.value
 
 
-def test_the_rule_for_claude_agrees_with_the_installed_librarys_model_table() -> None:
+# The Claude models that took an effort when the rule was written (langchain-anthropic 1.7.10's table, and
+# claude-mythos-5-2 from the newer one CI installs). The rule has to say yes to each of these.
+_CLAUDE_KNOWN_TO_TAKE_EFFORT = {
+    "claude-opus-4-5", "claude-opus-4-5-20251101", "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5",
+    "claude-opus-5-5", "claude-sonnet-4-6", "claude-sonnet-5", "claude-sonnet-5-5", "claude-fable-5", "claude-fable-5-1",
+    "claude-mythos-5-2",
+}  # fmt: skip
+
+
+def _against_the_table(table: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """(models the rule says yes to and the table says no, models the table says yes to and the rule says no)."""
+    false_yes, missed = [], []
+    for model, profile in table.items():
+        listed = all(level in (profile.get("reasoning_effort_levels") or []) for level in ("low", "medium", "high"))
+        said = model_capabilities("anthropic", model).reasoning_effort.value
+        if said and not listed:
+            false_yes.append(model)
+        elif listed and not said:
+            missed.append(model)
+    return false_yes, missed
+
+
+def test_the_rule_for_claude_never_says_yes_where_the_installed_librarys_table_says_no() -> None:
+    """The rule against the model table of whichever langchain-anthropic is installed.
+
+    One direction is held for every model the table knows: a yes from the rule that the table does
+    not back is a refused call for a user, so it fails here. The other direction (the table says
+    yes, the rule says no) only costs a setting that is left out, and a newer library learns new
+    models all the time: it fails only for the models that existed when the rule was written.
+    """
     from langchain_anthropic.data._profiles import _PROFILES
 
-    for model, profile in _PROFILES.items():
-        listed = all(level in (profile.get("reasoning_effort_levels") or []) for level in ("low", "medium", "high"))
-        assert model_capabilities("anthropic", model).reasoning_effort.value is listed, model
+    false_yes, missed = _against_the_table(dict(_PROFILES))
+    assert false_yes == []
+    assert sorted(set(missed) & _CLAUDE_KNOWN_TO_TAKE_EFFORT) == []
+
+
+def test_a_newer_library_table_cannot_fail_the_suite_and_a_false_yes_still_does() -> None:
+    levels = {"reasoning_effort_levels": ["low", "medium", "high", "xhigh"]}
+    # What CI's newer table added, and a model no rule written today can know.
+    false_yes, missed = _against_the_table({"claude-mythos-5-2": levels, "claude-mythos-6": levels, "claude-nova-7": levels})
+    assert false_yes == [] and missed == ["claude-nova-7"]
+    assert not set(missed) & _CLAUDE_KNOWN_TO_TAKE_EFFORT
+
+    assert _against_the_table({"claude-opus-5-5": {}, "claude-haiku-4-5": {}}) == (["claude-opus-5-5"], [])
 
 
 def test_openrouter_says_which_models_take_it(monkeypatch: pytest.MonkeyPatch) -> None:

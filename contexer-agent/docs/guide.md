@@ -597,8 +597,9 @@ effort = "low"       # a small decision
 With no `effort`, nothing is sent and the provider's default applies. It
 is sent only to a model known to take it: OpenAI and Azure reasoning
 models (`o1`, `o3`, `o4-mini`, and GPT from 5 on; an Azure deployment
-has to be named after its model), Claude Opus from 4.5, Sonnet from 4.6
-and Fable, and the models OpenRouter lists as taking it. For any other
+has to be named after its model), Claude Opus from 4.5, Sonnet from 4.6,
+Fable and Mythos from 5.2, and the models OpenRouter lists as taking
+it. For any other
 model it is left out, never an error, and `contexer doctor` shows a
 warning beside that agent.
 
