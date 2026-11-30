@@ -14,9 +14,11 @@ an agent do not pay for it.
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from dataclasses import dataclass
 from functools import cache
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from contexer.config.settings import DEFAULT_OPENROUTER_MODEL, OPENROUTER_FREE_ROUTER, ContexerConfig, load_config
@@ -31,6 +33,11 @@ if TYPE_CHECKING:
 
 # Seconds one model call may take before the client gives up.
 DEFAULT_REQUEST_TIMEOUT = 120.0
+# The request parameter OpenAI and Azure route related requests to one prompt cache by.
+_CACHE_KEY = "prompt_cache_key"
+# No key Contexer sends is longer than this. 64 is believed to be OpenAI's limit; it is not in the
+# documentation that was read for this, so the key is simply kept short.
+_CACHE_KEY_LENGTH = 64
 
 
 class ToolCallingError(LLMError):
@@ -96,16 +103,23 @@ def chat_model(
     timeout: float = DEFAULT_REQUEST_TIMEOUT,
     http_async_client: httpx.AsyncClient | None = None,
     effort: str | None = None,
+    cache_key: str | None = None,
 ) -> BaseChatModel:
     """A tool-calling chat model for ``provider``. Building it makes no network call.
 
     ``http_async_client`` replaces the HTTP client of an OpenAI-compatible
-    model; tests use it to replay recorded replies. ``effort``: see :func:`chat_model_from`.
+    model; tests use it to replay recorded replies. ``effort`` and ``cache_key``: see :func:`chat_model_from`.
     """
     config = config or load_config()
     choice = resolve_model(provider, model, config)
     return chat_model_from(
-        choice, config=config, max_tokens=max_tokens, timeout=timeout, http_async_client=http_async_client, effort=effort
+        choice,
+        config=config,
+        max_tokens=max_tokens,
+        timeout=timeout,
+        http_async_client=http_async_client,
+        effort=effort,
+        cache_key=cache_key,
     )
 
 
@@ -117,8 +131,14 @@ def chat_model_from(
     timeout: float = DEFAULT_REQUEST_TIMEOUT,
     http_async_client: httpx.AsyncClient | None = None,
     effort: str | None = None,
+    cache_key: str | None = None,
 ) -> BaseChatModel:
     """A chat model for exactly this provider, model, key and endpoint (``contexer setup`` has them before they are saved).
+
+    ``cache_key`` (:func:`project_cache_key`) is sent as ``prompt_cache_key`` to OpenAI and Azure, and to
+    nobody else. Both cache a prompt by themselves from 1,024 identical leading tokens; the key routes
+    the requests that share it to the same cache, so more of them hit it. An agent sends its own, longer
+    key with each call (:func:`agent_cache_key`). None sends nothing, and the class is the one built without it.
 
     ``effort`` (low, medium, high) is how hard a reasoning model thinks, sent under the provider's own
     name: ``reasoning_effort`` to OpenAI and Azure, ``reasoning.effort`` to OpenRouter and
@@ -127,13 +147,13 @@ def chat_model_from(
     (``ModelCapabilities.reasoning_effort``), as ``build_model`` does. None changes nothing in the request,
     and the class is the one built without it.
 
-    A model built with an effort survives a provider that refuses it: see :func:`_drops_refused_effort`.
+    A model built with an effort or a cache key survives a provider that refuses it: see :func:`_drops_refused`.
     """
     config = config or load_config()
     if choice.spec.protocol == "anthropic":
         # `output_config` and not the class's `effort`: that one also switches adaptive thinking on.
         asked: dict[str, Any] = {"output_config": {"effort": effort}} if effort else {}
-        anthropic_cls = _drops_refused_effort(_anthropic_class()) if effort else _anthropic_class()
+        anthropic_cls = _drops_refused(_anthropic_class()) if effort else _anthropic_class()
         # `model` and `max_tokens` are the documented names; the class declares them as aliases.
         return anthropic_cls(
             model=choice.model,  # pyright: ignore[reportCallIssue]
@@ -148,6 +168,10 @@ def chat_model_from(
     extras: dict[str, Any] = {}
     if effort and native:
         extras["reasoning_effort"] = effort
+    keyed = bool(cache_key and native)
+    if keyed:
+        # langchain-openai has no field for it: `model_kwargs` is merged into the top level of the request body.
+        extras["model_kwargs"] = {_CACHE_KEY: cache_key}
     if choice.spec.id == "openrouter":
         headers = {"X-Title": config.openrouter_app_name or "Contexer"}
         if config.openrouter_site_url:
@@ -171,8 +195,8 @@ def chat_model_from(
     # OpenAI renamed max_tokens to max_completion_tokens, and Azure's models refuse the old name;
     # the other providers still take max_tokens.
     cls = _openai_class(native=native)
-    if effort and (native or choice.spec.id == "openrouter"):
-        cls = _drops_refused_effort(cls)
+    if keyed or (effort and (native or choice.spec.id == "openrouter")):
+        cls = _drops_refused(cls)
     return cls(
         model=choice.model,
         api_key=choice.api_key,  # type: ignore[arg-type]
@@ -186,49 +210,62 @@ def chat_model_from(
 
 
 @cache
-def _drops_refused_effort(base: Any) -> Any:
-    """``base`` (a chat model class) that gives the effort up when the provider refuses it.
+def _drops_refused(base: Any) -> Any:
+    """``base`` (a chat model class) that gives up a parameter the provider refuses: the effort, the cache key.
 
-    Which models take an effort is mostly a rule on their names (``capabilities._takes_effort``), so a
-    provider may answer 400 to a request that carries one. That call is then repeated without it, and
-    the model object sends no effort again; :func:`effort_refused` says it happened. Only a bad request
-    whose message names the parameter counts: every other error is raised as it came.
+    Which models take an effort is mostly a rule on their names (``capabilities._takes_effort``), and
+    a deployment behind an OpenAI or Azure address may not know ``prompt_cache_key``, so a provider may
+    answer 400 to a request that carries one. That call is then repeated without the parameter, and the
+    model object does not send it again; :func:`effort_refused` says it happened to the effort. Only a
+    bad request whose message names the parameter counts: every other error is raised as it came. A
+    provider that refuses both is called a third time: each refusal takes one parameter out, so it ends.
     """
     from pydantic import PrivateAttr
 
-    class DropsRefusedEffort(base):
+    class DropsRefused(base):
         _effort_refused: str | None = PrivateAttr(default=None)
 
         def _generate(self, *args: Any, **kwargs: Any) -> Any:
-            try:
-                return super()._generate(*args, **kwargs)
-            except Exception as exc:
-                if not _give_up_effort(self, exc):
-                    raise
-            return super()._generate(*args, **kwargs)
+            while True:
+                try:
+                    return super()._generate(*args, **kwargs)
+                except Exception as exc:
+                    if not _give_up(self, exc, kwargs):
+                        raise
 
         async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
-            try:
-                return await super()._agenerate(*args, **kwargs)
-            except Exception as exc:
-                if not _give_up_effort(self, exc):
-                    raise
-            return await super()._agenerate(*args, **kwargs)
+            while True:
+                try:
+                    return await super()._agenerate(*args, **kwargs)
+                except Exception as exc:
+                    if not _give_up(self, exc, kwargs):
+                        raise
 
-    DropsRefusedEffort.__name__ = DropsRefusedEffort.__qualname__ = base.__name__  # errors and traces name the model class
-    DropsRefusedEffort.__doc__ = base.__doc__
-    return DropsRefusedEffort
+    DropsRefused.__name__ = DropsRefused.__qualname__ = base.__name__  # errors and traces name the model class
+    DropsRefused.__doc__ = base.__doc__
+    return DropsRefused
 
 
-def _give_up_effort(model: Any, exc: BaseException) -> bool:
-    """Take the effort out of ``model`` if ``exc`` is the provider refusing it. False: not that, nothing changed."""
+def _give_up(model: Any, exc: BaseException, options: dict[str, Any]) -> bool:
+    """Take out of ``model`` what ``exc`` is the provider refusing. False: not a refusal of anything it sends, nothing changed.
+
+    ``options`` are this call's own (an agent's cache key is one): the refused parameter leaves them too,
+    so the repeated call does not carry it.
+    """
+    if getattr(exc, "status_code", None) not in (400, 422):
+        return False
+    said = str(exc).lower()
+    if _CACHE_KEY in said and (cache_key_of(model) or _CACHE_KEY in options):
+        model.model_kwargs = {key: value for key, value in model.model_kwargs.items() if key != _CACHE_KEY}
+        options.pop(_CACHE_KEY, None)
+        return True
     effort = effort_of(model)
     # The name the refusal has to mention: the one this model sends the effort under.
     if getattr(model, "reasoning_effort", None):
         named = "reasoning_effort"
     else:
         named = "reasoning" if isinstance(getattr(model, "extra_body", None), dict) else "effort"
-    if not effort or getattr(exc, "status_code", None) not in (400, 422) or named not in str(exc).lower():
+    if not effort or named not in said:
         return False
     if named == "reasoning_effort":
         model.reasoning_effort = None
@@ -238,6 +275,37 @@ def _give_up_effort(model: Any, exc: BaseException) -> bool:
         model.output_config = {key: value for key, value in model.output_config.items() if key != "effort"} or None
     model._effort_refused = effort
     return True
+
+
+def project_cache_key(project: Path) -> str:
+    """The cache key of every model built for ``project``: the same on every run, another for another project.
+
+    It is sent to the provider, so it says nothing of the project: twelve characters of a hash of the
+    folder's full path, and no part of the path itself.
+    """
+    return "contexer-" + hashlib.sha256(str(Path(project).resolve()).encode()).hexdigest()[:12]
+
+
+def cache_key_of(model: Any) -> str | None:
+    """The cache key a built chat model sends with every request, or None when it sends none (any more)."""
+    sent = getattr(getattr(model, "bound", model), "model_kwargs", None)
+    key = sent.get(_CACHE_KEY) if isinstance(sent, dict) else None
+    return key if isinstance(key, str) and key else None
+
+
+def agent_cache_key(model: Any, agent: str, system_prompt: str) -> str | None:
+    """The cache key for the calls ``agent`` makes on ``model``; None when the model sends none.
+
+    The model's key (the project) with the agent's name and eight characters of a hash of its system
+    prompt: each agent's requests start with its own prompt and tools, so each gets its own cache route,
+    and a new version of a prompt does not share one with the old. Nothing of a run, a step or the time
+    is in it. Below about 15 requests a minute per key the provider serves them from one cache; one agent
+    calls its model a step at a time, far below that.
+    """
+    base = cache_key_of(model)
+    if base is None:
+        return None
+    return f"{base}-{agent}"[: _CACHE_KEY_LENGTH - 9] + "-" + hashlib.sha256(system_prompt.encode()).hexdigest()[:8]
 
 
 # Anthropic caches a request up to a marker, and only where one is set.

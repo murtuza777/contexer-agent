@@ -122,7 +122,8 @@ class AgentsSettings(BaseModel):
     max_usd = 5.00              # one budget: the coding agent and Contexer's agents together
     input_usd_per_mtok = 2.50   # prices, for a provider that reports none (Azure, most others)
     output_usd_per_mtok = 15.00
-    effort = "medium"           # how hard a reasoning model thinks, for every agent: low, medium or high
+    cached_input_usd_per_mtok = 0.25  # optional: input the provider read from its cache; unset, it costs what input costs
+    effort = "medium"          # how hard a reasoning model thinks, for every agent: low, medium or high
 
     [agents.triage]             # intent, planner, tester, challenger, triage, diagnoser, reviewer
     model = "gpt-5.4-mini"      # a cheaper model for a small decision
@@ -145,6 +146,7 @@ class AgentsSettings(BaseModel):
     max_usd: float | None = Field(default=None, gt=0)
     input_usd_per_mtok: float | None = Field(default=None, ge=0)
     output_usd_per_mtok: float | None = Field(default=None, ge=0)
+    cached_input_usd_per_mtok: float | None = Field(default=None, ge=0)
     effort: Effort | None = None
     intent: CrewAgentSettings = Field(default_factory=CrewAgentSettings)
     planner: CrewAgentSettings = Field(default_factory=CrewAgentSettings)

@@ -51,6 +51,7 @@ def run_budget(config: ProjectConfig, max_usd: float | None = None) -> Budget:
         max_total_usd=max_usd if max_usd is not None else config.agents.max_usd,
         input_usd_per_mtok=config.agents.input_usd_per_mtok,
         output_usd_per_mtok=config.agents.output_usd_per_mtok,
+        cached_input_usd_per_mtok=config.agents.cached_input_usd_per_mtok,
     )
 
 
