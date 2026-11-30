@@ -44,6 +44,7 @@ def write_run_evidence(project: Path, outcome: RunOutcome, run: RunDir) -> None:
                 n=a.n,
                 kind=a.kind,
                 fresh_session=a.fresh_session,
+                model=a.model if outcome.escalated_at is not None else None,
                 agent_status=a.agent.status,
                 agent_summary=a.agent.summary[:1500],
                 agent_error=a.agent.error,

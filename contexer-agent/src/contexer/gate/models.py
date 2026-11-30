@@ -79,6 +79,8 @@ class AttemptRow(BaseModel):
     n: int
     kind: str
     fresh_session: bool = False
+    # The coding model of this attempt; set only for a run that switched models, where the attempts differ in it.
+    model: str | None = None
     agent_status: str = ""
     agent_summary: str = ""
     agent_error: str | None = None

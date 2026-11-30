@@ -657,7 +657,11 @@ def _attempt_lines(outcome: RunOutcome) -> list[str]:
     if len(outcome.attempts) < 2 and not outcome.triage:
         return []
     decided = {d.attempt: d for d in outcome.triage}
+    # A run that switched coding models says which one built each attempt.
+    switched = outcome.escalated_at is not None
     lines = ["### Attempts", "", "| # | Result | What was decided next |", "|---|---|---|"]
+    if switched:
+        lines[2:] = ["| # | Model | Result | What was decided next |", "|---|---|---|---|"]
     for attempt in outcome.attempts:
         result = f"{attempt.outcome}: {attempt.verified} proven, {attempt.refuted} failed, {attempt.unverified} not run"
         decision = decided.get(attempt.n)
@@ -666,7 +670,8 @@ def _attempt_lines(outcome: RunOutcome) -> list[str]:
             after = f"{MOVE_LABELS.get(decision.move, decision.move).capitalize()} ({who}): {_md(decision.reason, 300)}"
         else:
             after = _md(attempt.note, 300) if attempt.note else ""
-        lines.append(f"| {attempt.n} | {_md(result)} | {after} |")
+        model = f" {_md(attempt.model or 'its default')} |" if switched else ""
+        lines.append(f"| {attempt.n} |{model} {_md(result)} | {after} |")
     return [*lines, ""]
 
 

@@ -26,6 +26,7 @@ from contexer.procutil import ProcessTree, spawn_tree
 
 class OpenCodeAgent(CodingAgentAdapter):
     name = "opencode"
+    sets_model = True  # provider/model, on every message
     # The turn's result (opencode/adapter.py) carries no cost, so a turn's cost is recorded as unknown.
     reports_cost = False
 

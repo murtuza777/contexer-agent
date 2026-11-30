@@ -274,6 +274,7 @@ def _agent_run_section(result: RunResult) -> str:
         files = ", ".join(a.changed_files[:6]) + (f" +{len(a.changed_files) - 6}" if len(a.changed_files) > 6 else "")
         cost = f" · ${a.cost_usd:.2f}" if a.cost_usd else ""
         note = f"<div class='muted'>{_e(a.note)}</div>" if a.note else ""
+        model = f"<div class='muted'>{_e(a.model)}</div>" if a.model else ""  # a run that switched coding models
         summary = (
             f"<details><summary class='muted'>Agent's own summary (not evidence)</summary>"
             f"<pre>{_e(a.agent_summary)}</pre></details>"
@@ -281,7 +282,7 @@ def _agent_run_section(result: RunResult) -> str:
             else ""
         )
         rows.append(
-            f"<tr><td>{a.n}{best}</td><td>{_e(a.kind)}{_e(session)}{_prompt(result.run_dir, a.n)}</td>"
+            f"<tr><td>{a.n}{best}</td><td>{_e(a.kind)}{_e(session)}{model}{_prompt(result.run_dir, a.n)}</td>"
             f"<td>{_e(status)}<div class='muted'>{a.duration_seconds:.0f}s{_e(cost)}</div></td>"
             f"<td>{_e(files) or '<span class=muted>none</span>'}</td>"
             f"<td><span class='{_OUTCOME_CLASS.get(a.outcome, 'muted')}'>{_e(_OUTCOME_LABELS.get(a.outcome, a.outcome))}</span>"

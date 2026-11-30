@@ -84,11 +84,13 @@ def repair_prompt(
     app_error: str | None = None,
     fresh_session: bool = False,
     others: list[Contract] | None = None,
+    brief: str = "",
 ) -> str:
     parts: list[str] = []
     if fresh_session:
-        # A fresh session has no memory of the earlier turns: restate the job.
-        parts.append(implement_prompt(contract, None, others or []))
+        # A fresh session has no memory of the earlier turns: restate the job. ``brief`` is the Planner's, for
+        # a second model's first turn: it never read it.
+        parts.append(with_brief(implement_prompt(contract, None, others or []), brief))
         parts.append("Earlier attempts did not pass. Here is what Contexer observed on the current code.")
     else:
         parts.append("Contexer started the app and executed the acceptance checks against your changes.")

@@ -72,6 +72,10 @@ class LoopState(_Always, total=False):
     repeats: dict[str, list[str]]
     # The attempt the files were put back to after the latest attempt, if they were.
     reverted_from: int | None
+    # Repair attempts in a row, up to the latest, that did not raise the best score.
+    stalled: int
+    # The first attempt of the second coding model ([agent] escalate_model). Absent or None: the run is on the first.
+    escalated_at: int | None
     # The coding agent's last turn, between `coder_turn` and `guard_snapshot`.
     turn: dict[str, Any]
     changed: list[str]

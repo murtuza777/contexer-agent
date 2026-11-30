@@ -25,11 +25,15 @@ from contexer.llm.chat import clean_error
 
 
 def _outcome(ctx: RunContext, state: LoopState, attempts: list[Attempt]) -> RunOutcome:
+    # The switch is on record once an attempt was built with the second model, not when it was only decided.
+    at = state.get("escalated_at")
     return RunOutcome(
         run_id=ctx.run.run_id,
         contract_id=state.get("contract_id") or "",
         agent=ctx.agent.describe(),
         agent_model=ctx.agent.model,
+        escalate_model=ctx.escalation.model if ctx.escalation is not None else None,
+        escalated_at=at if at is not None and any(a.n >= at for a in attempts) else None,
         terminal="failed_checks",
         attempts=attempts,
         cost_usd=state.get("cost_usd", 0.0),

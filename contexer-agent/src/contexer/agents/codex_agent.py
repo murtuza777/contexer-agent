@@ -37,6 +37,7 @@ _CHANGE_VERBS = {"add": "Created", "delete": "Deleted", "update": "Edited"}
 
 class CodexAgent(CodingAgentAdapter):
     name = "codex"
+    sets_model = True  # --model
     # Codex reports tokens, not cost: a turn's cost is recorded as unknown, never as 0.
     reports_cost = False
 

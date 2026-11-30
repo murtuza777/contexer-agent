@@ -62,9 +62,12 @@ class GraphController:
         can_ask: bool | None = None,
         models: dict[str, BaseChatModel] | None = None,
         on_detail: DetailFn | None = None,
+        escalation: CodingAgentAdapter | None = None,
     ) -> None:
         self.project = Path(project_dir).resolve()
         self.agent = agent
+        # The same agent on a stronger model; the run switches to it once, by a rule in code (graph/facts.py).
+        self.escalation = escalation
         self.settings = settings or RunSettings()
         self.url = url
         self.on_event = on_event or (lambda _kind, _msg: None)
@@ -181,6 +184,12 @@ class GraphController:
                 f"What defines done changed while run '{ctx.run.run_id}' was stopped ({', '.join(touched)}). "
                 "Nobody approved that inside this run, so it is not continued. Start a new run."
             )
+        if values.get("escalated_at") is not None and ctx.escalation is None:
+            # The state says which model the run had reached; without that agent it would go back to the first.
+            raise ResumeError(
+                f"Run '{ctx.run.run_id}' had switched to its second coding model, and this resume was given none. "
+                "Resume with the same --agent and the [agent] escalate_model it ran with, or start a new run."
+            )
         store = ContractStore(self.project)
         contract_id = values.get("contract_id") or ""
         try:
@@ -281,7 +290,7 @@ class GraphController:
                         # Ctrl+C, or the person walked away from a question. The app stops first, then the
                         # agent, then the files go back to a state that was proven or found.
                         ctx.close_app()
-                        self.agent.stop()
+                        self._stop_agents()
                         self.last_outcome = stopped_outcome(ctx)
                         self._count_repairs(ctx, self.last_outcome)
                     if isinstance(exc, NodeCancelledError):
@@ -293,7 +302,7 @@ class GraphController:
                     if not isinstance(exc, Exception) or isinstance(exc, SnapshotError):
                         raise
                     ctx.close_app()
-                    self.agent.stop()
+                    self._stop_agents()
                     crashed_outcome(ctx, exc)
         finally:
             ctx.close_app()
@@ -351,6 +360,7 @@ class GraphController:
             intents=IntentStore(self.project),
             runner=self.runner,
             on_event=self.on_event,
+            escalation=self.escalation,
             on_detail=self.on_detail,
             repo=RepositoryInspector().inspect(self.project),
             url=self.url,
@@ -372,6 +382,11 @@ class GraphController:
 
         ctx.on_detail = record
         return ctx
+
+    def _stop_agents(self) -> None:
+        self.agent.stop()
+        if self.escalation is not None:
+            self.escalation.stop()
 
     def _count_repairs(self, ctx: RunContext, outcome: RunOutcome) -> None:
         """Put each agent's repaired tool calls in ``run.json``, when there were any.
