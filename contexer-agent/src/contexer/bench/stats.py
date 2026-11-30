@@ -16,6 +16,7 @@ so the intervals are a guide to the noise and not an exact error bar.
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable, Mapping
 from typing import NamedTuple
 
 # The normal quantile for a two-sided 95% interval.
@@ -67,6 +68,41 @@ def compare(new: Rate, old: Rate) -> str:
     return f"{word} (95% interval for the difference: {low * 100:+.0f} to {high * 100:+.0f} points)"
 
 
-def sentence(rates: dict[str, Rate]) -> str:
-    """Every rate with its interval, on one line, for a results page."""
+def sentence(rates: Mapping[str, Rate | Spend]) -> str:
+    """Every rate with its interval (or every total with its mean), on one line, for a results page."""
     return "; ".join(f"{name} {rate.text()}" for name, rate in rates.items())
+
+
+class Spend(NamedTuple):
+    """Tokens or dollars: a total, and the ``runs`` it was added up over.
+
+    A plain total and a plain mean per run. No interval: what a run spends is
+    not a rate, and a handful of runs says little about its spread.
+    ``total`` is None when nothing reported it, which is not the same as
+    nothing spent. For a cost, ``runs`` counts only the runs that reported one.
+    """
+
+    total: float | None
+    runs: int
+    money: bool = False
+
+    @classmethod
+    def of_costs(cls, costs: Iterable[float | None]) -> Spend:
+        """The known costs added up. Unknown when none is known, never zero."""
+        known = [cost for cost in costs if cost is not None]
+        return cls(sum(known) if known else None, len(known), money=True)
+
+    def text(self) -> str:
+        """``3,000 in total, 1,000 per run (mean of 3 runs)``."""
+        if self.total is None:
+            return "not reported"
+        if self.runs <= 0:
+            return "nothing ran"
+        mean = self.total / self.runs
+        amount = f"${self.total:.2f} in total, ${mean:.4f}" if self.money else f"{self.total:,.0f} in total, {mean:,.0f}"
+        return f"{amount} per run (mean of {self.runs} run{'s' if self.runs != 1 else ''})"
+
+
+def cached(used: object) -> int:
+    """The input tokens a provider read from its cache, where the result says. 0 when it does not."""
+    return int(getattr(used, "tokens_cached", 0) or 0)

@@ -3,7 +3,12 @@
 Three suites share the fixtures: ``gate`` replays each app's approved contract
 (the default), ``tester`` lets an agent explore each app from its goal and
 replays what it reports, and ``repair`` has a coding agent fix each seeded bug
-with ``contexer run``'s loop.
+with ``contexer run``'s loop. ``reviewer`` has cases of its own.
+
+The three that call a model take ``--sample N`` (:mod:`contexer.bench.sample`)
+and print what the run spent beside what it scored. The gate suite does
+neither: it calls no model, and its report is what a release is decided on,
+which must never be a part of the suite.
 """
 
 from __future__ import annotations
@@ -11,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import typer
 from rich.console import Console
@@ -20,6 +25,7 @@ from rich.table import Table
 
 from contexer.bench import AppScore, BenchReport, VariantRun, run_bench
 from contexer.bench.runner import CompileStats
+from contexer.bench.sample import unlike
 from contexer.bench.stats import Rate
 from contexer.bench.stats import compare as compare_rates
 from contexer.cli import term
@@ -53,6 +59,13 @@ def bench(
     model: str | None = typer.Option(None, "--model", help="Repair suite: the coding agent's model."),
     bug: list[str] = typer.Option([], "--bug", help="Repair suite: only these bugs, as app/bug (repeatable)."),
     limit: int | None = typer.Option(None, "--limit", min=1, help="Repair suite: only the first N bugs."),
+    sample: int | None = typer.Option(
+        None,
+        "--sample",
+        min=1,
+        help="tester, reviewer, repair: only N cases, the same N every time, spread over the apps "
+        "(after --app and --bug; not with --limit). Compare a sample only with the same sample.",
+    ),
     rounds: int = typer.Option(2, "--rounds", min=0, help="Repair suite: repair rounds per bug."),
     repair_only: bool = typer.Option(
         False, "--repair-only", help="Repair suite: the first turn changes nothing, so every fix is a repair."
@@ -70,19 +83,27 @@ def bench(
             "https://github.com/murtuza777/contexer-agent and run it from contexer-agent/, or pass --fixtures"
         )
 
+    if sample is not None and suite == "gate":
+        raise typer.BadParameter("--sample belongs to the tester, reviewer and repair suites; the gate suite runs whole", param_hint="--sample")
+    if sample is not None and limit is not None:
+        raise typer.BadParameter(
+            "--sample and --limit both cut the suite down: use --sample (spread over the apps) or --limit (the first bugs)",
+            param_hint="--sample",
+        )
+
     # Read before anything runs: a wrong path must not be found out after the benchmark.
-    earlier = _Earlier(compare, _earlier_rates(compare, suite)) if compare is not None else None
+    earlier = _Earlier(compare, _earlier_report(compare, suite)) if compare is not None else None
 
     if suite == "reviewer":
-        _bench_reviewer(console, root, app, out, agent, repeats or 1, earlier)
+        _bench_reviewer(console, root, app, out, agent, repeats or 1, earlier, sample)
         return
     if suite == "repair":
-        _bench_repair(console, root, app, out, agent, model, bug, limit, rounds, repair_only, repeats or 1, earlier)
+        _bench_repair(console, root, app, out, agent, model, bug, limit, rounds, repair_only, repeats or 1, earlier, sample)
         return
     if suite == "tester":
         if live:
             raise typer.BadParameter("--live belongs to the gate suite; the tester suite takes --agent")
-        _bench_tester(console, root, repeats or 1, app, out, agent, steps, earlier)
+        _bench_tester(console, root, repeats or 1, app, out, agent, steps, earlier, sample)
         return
     repeats = repeats or 3
 
@@ -113,7 +134,7 @@ def bench(
         run_bench(root, repeats=repeats, only=app or None, on_run=progress, live_llm=llm, on_compiled=compiled)
     )
     render_bench(console, report)
-    _print_rates(console, report.rates(), earlier)
+    _print_rates(console, report, earlier)
     if out:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(report.model_dump_json(indent=2), encoding="utf-8")
@@ -149,14 +170,14 @@ def render_bench(console: Console, report: BenchReport) -> None:
 
 
 class _Earlier(NamedTuple):
-    """The report ``--compare`` names, and the rates it holds."""
+    """The report ``--compare`` names: one of the four suites' report models."""
 
     path: Path
-    rates: dict[str, Rate]
+    report: Any
 
 
-def _earlier_rates(path: Path, suite: str) -> dict[str, Rate]:
-    """The rates in a report ``--out`` wrote for this suite; anything else is refused."""
+def _earlier_report(path: Path, suite: str) -> Any:
+    """The report ``--out`` wrote for this suite; anything else is refused."""
     from pydantic import ValidationError
 
     def refuse(why: str) -> typer.BadParameter:
@@ -176,34 +197,64 @@ def _earlier_rates(path: Path, suite: str) -> dict[str, Rate]:
         if suite == "tester":
             from contexer.bench.tester import TesterBenchReport
 
-            return TesterBenchReport.model_validate(data).rates()
+            return TesterBenchReport.model_validate(data)
         if suite == "repair":
             from contexer.bench.repair import RepairReport
 
-            return RepairReport.model_validate(data).rates()
+            return RepairReport.model_validate(data)
         if suite == "reviewer":
             from contexer.bench.reviewer import ReviewerBenchReport
 
-            return ReviewerBenchReport.model_validate(data).rates()
-        return BenchReport.model_validate(data).rates()
+            return ReviewerBenchReport.model_validate(data)
+        return BenchReport.model_validate(data)
     except ValidationError as exc:
         raise refuse(f"is not a report of the {suite} suite: {exc.errors()[0]['msg']}") from exc
 
 
-def _print_rates(console: Console, rates: dict[str, Rate], earlier: _Earlier | None) -> None:
-    """Each headline count as a rate with its interval, and how it stands against an earlier report."""
+def _print_rates(console: Console, report: Any, earlier: _Earlier | None) -> None:
+    """Each headline count as a rate with its interval, and how it stands against an earlier report.
+
+    The suites that call a model also say what the run spent: totals and plain means per run. A sample
+    is compared only with the same sample; anything else is said to be not compared, with no difference.
+    """
+    rates: dict[str, Rate] = report.rates()
+    spend = report.spend() if hasattr(report, "spend") else {}
     term.section(console, "Rates")
     term.fields(console, [(name, escape(rate.text())) for name, rate in rates.items()])
+    if spend:
+        term.section(console, "Tokens and cost", "totals and plain means per run, no interval")
+        term.fields(console, [(name, escape(used.text())) for name, used in spend.items()])
     if earlier is None:
         return
     term.section(console, "Compared with", term.path(earlier.path))
+    then = earlier.report
+    why = unlike(_sample(report), _cases(report), _sample(then), _cases(then))
+    if why:
+        term.fields(console, [("not compared", escape(why))])
+        return
+    was_rates: dict[str, Rate] = then.rates()
+    was_spend = then.spend() if hasattr(then, "spend") else {}
     term.fields(
         console,
         [
-            (name, escape(f"was {earlier.rates[name].text()}: {compare_rates(rate, earlier.rates[name])}"))
-            for name, rate in rates.items()
+            *((name, escape(f"was {was_rates[name].text()}: {compare_rates(rate, was_rates[name])}")) for name, rate in rates.items()),
+            *((name, escape(f"{used.text()}; was {was_spend[name].text()}")) for name, used in spend.items() if name in was_spend),
         ],
     )
+
+
+def _sample(report: Any) -> int | None:
+    return getattr(report, "sample", None)
+
+
+def _cases(report: Any) -> list[str]:
+    return list(getattr(report, "cases", []))
+
+
+def _sample_note(console: Console, report: Any) -> None:
+    """Say that a run was a part of the suite, before its numbers are read as the suite's."""
+    if _sample(report) is not None:
+        console.print(f"[yellow]This is a sample of {_sample(report)} cases, not the whole suite:[/] {escape(', '.join(_cases(report)))}")
 
 
 def _bench_tester(
@@ -215,6 +266,7 @@ def _bench_tester(
     agent: str,
     steps: int | None,
     earlier: _Earlier | None = None,
+    sample: int | None = None,
 ) -> None:
     from contexer.bench.tester import TESTER_AGENTS, TesterRun, results_markdown, run_tester_bench
 
@@ -233,7 +285,7 @@ def _bench_tester(
     if out is not None and hasattr(tester, "keep_dir"):
         # The agent's transcripts, next to the report: they say why a bug was missed.
         tester.keep_dir = out.parent / f"{out.stem}-transcripts"  # type: ignore[attr-defined]
-    report = asyncio.run(run_tester_bench(root, tester, repeats=repeats, only=only or None, on_run=progress))
+    report = asyncio.run(run_tester_bench(root, tester, repeats=repeats, only=only or None, sample=sample, on_run=progress))
 
     table = Table(title="Tester benchmark", show_lines=False)
     for column in ("App", "Bugs", "Found", "False alarms", "Rejected", "Unconfirmed", "Steps", "Tokens in/out", "Cost"):
@@ -259,13 +311,14 @@ def _bench_tester(
     )
     if totals.errors:
         console.print(f"[red]{totals.errors} run(s) not scored: the app did not start, or the agent failed.[/]")
-    _print_rates(console, report.rates(), earlier)
+    _sample_note(console, report)
+    _print_rates(console, report, earlier)
     if out:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(report.model_dump_json(indent=2), encoding="utf-8")
         console.print(f"[dim]Report written to {escape(str(out))}[/]")
-    # Next to bench/RESULTS.md, when the fixtures are the repository's own.
-    if (root.parent / "RESULTS.md").is_file() and not only:
+    # Next to bench/RESULTS.md, when the fixtures are the repository's own. A sample is not the published result.
+    if (root.parent / "RESULTS.md").is_file() and not only and report.sample is None:
         page = root.parent / "tester-results" / f"{agent}.md"
         page.parent.mkdir(parents=True, exist_ok=True)
         page.write_text(results_markdown(report), encoding="utf-8", newline="\n")
@@ -275,7 +328,14 @@ def _bench_tester(
 
 
 def _bench_reviewer(
-    console: Console, root: Path, only: list[str], out: Path | None, agent: str, repeats: int = 1, earlier: _Earlier | None = None
+    console: Console,
+    root: Path,
+    only: list[str],
+    out: Path | None,
+    agent: str,
+    repeats: int = 1,
+    earlier: _Earlier | None = None,
+    sample: int | None = None,
 ) -> None:
     from contexer.bench.reviewer import CaseRun, results_markdown, run_reviewer_bench
     from contexer.cli import run_cli
@@ -301,7 +361,7 @@ def _bench_reviewer(
 
     term.header(console, "bench", f"{term.path(cases)} · reviewer suite · {agent} · {repeats} repeat(s)")
     try:
-        report = asyncio.run(run_reviewer_bench(cases, model, only=only or None, repeats=repeats, on_case=progress))
+        report = asyncio.run(run_reviewer_bench(cases, model, only=only or None, repeats=repeats, sample=sample, on_case=progress))
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     report.model = describe_model(model) if model is not None else ""
@@ -310,13 +370,14 @@ def _bench_reviewer(
         f"Planted issues flagged: [bold]{report.flagged}/{report.planted}[/] · clean diffs with a false high-severity note: "
         f"[bold]{report.clean_with_high}/{report.clean}[/]"
     )
-    _print_rates(console, report.rates(), earlier)
+    _sample_note(console, report)
+    _print_rates(console, report, earlier)
     if out:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(report.model_dump_json(indent=2), encoding="utf-8")
         out.with_suffix(".md").write_text(results_markdown(report), encoding="utf-8", newline=chr(10))
         console.print(f"[dim]Report written to {escape(str(out))} and {escape(str(out.with_suffix('.md')))}[/]")
-    if not only:  # a run of the whole suite is the published result
+    if not only and report.sample is None:  # a run of the whole suite is the published result
         page = root.parent / "reviewer-results" / f"{agent}.md"
         page.parent.mkdir(parents=True, exist_ok=True)
         page.write_text(results_markdown(report), encoding="utf-8", newline=chr(10))
@@ -335,6 +396,7 @@ def _bench_repair(
     repair_only: bool,
     repeats: int = 1,
     earlier: _Earlier | None = None,
+    sample: int | None = None,
 ) -> None:
     from contexer.agents import create_agent
     from contexer.bench.repair import RepairRun, results_markdown, run_repair_bench
@@ -370,6 +432,7 @@ def _bench_repair(
                 only=only or None,
                 bugs=bugs or None,
                 limit=limit,
+                sample=sample,
                 rounds=rounds,
                 repair_only=repair_only,
                 repeats=repeats,
@@ -397,7 +460,8 @@ def _bench_repair(
     )
     console.print()
     console.print(table)
-    _print_rates(console, report.rates(), earlier)
+    _sample_note(console, report)
+    _print_rates(console, report, earlier)
     if out:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(report.model_dump_json(indent=2), encoding="utf-8")

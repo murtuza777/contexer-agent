@@ -28,7 +28,8 @@ from pydantic import BaseModel, Field
 
 from contexer.agents.base import AgentTurn, CodingAgentAdapter
 from contexer.bench.runner import FixtureApp, Variant, Workspace, discover
-from contexer.bench.stats import Rate, sentence
+from contexer.bench.sample import sample_line, spread
+from contexer.bench.stats import Rate, Spend, cached, sentence
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import Budget
 from contexer.graph import GraphController
@@ -50,7 +51,14 @@ class RepairRun(BaseModel):
     # How each attempt after the first was started: what Triage (a model, or the fixed rules) chose.
     moves: list[str] = Field(default_factory=list)
     duration_seconds: float = 0.0
-    cost_usd: float = 0.0
+    # What the coding agent said its turns cost. None: it reported no price (an earlier report has 0.0
+    # there, which meant the same).
+    cost_usd: float | None = None
+    # What Contexer's own agents (Triage, Diagnoser, ...) used. A coding agent reports no tokens.
+    tokens_in: int = 0
+    tokens_cached: int = 0
+    tokens_out: int = 0
+    crew_cost_usd: float | None = None
     error: str = ""
 
 
@@ -61,7 +69,8 @@ class RepairScore(BaseModel):
     after_repair: int = 0
     attempts: int = 0
     seconds: float = 0.0
-    cost_usd: float = 0.0
+    # The coding agent's cost over the runs that reported one; None when none did.
+    cost_usd: float | None = None
 
 
 class RepairReport(BaseModel):
@@ -72,12 +81,27 @@ class RepairReport(BaseModel):
     rounds: int = 2
     # Runs of each bug. The score counts runs.
     repeats: int = 1
+    # Set when ``--sample N`` ran a part of the suite: N, and the bugs (app/bug) in the order they ran.
+    sample: int | None = None
+    cases: list[str] = Field(default_factory=list)
     runs: list[RepairRun] = Field(default_factory=list)
     score: RepairScore = Field(default_factory=RepairScore)
     duration_seconds: float = 0.0
 
     def rates(self) -> dict[str, Rate]:
         return {"seeded bugs fixed": Rate(self.score.fixed, self.score.bugs)}
+
+    def spend(self) -> dict[str, Spend]:
+        """The coding agent's cost, and what Contexer's own agents used: two bills, so two lines."""
+        n = len(self.runs)
+        return {
+            # `or None`: an earlier report wrote 0.0 for a cost nobody reported.
+            "coding agent cost": Spend.of_costs(r.cost_usd or None for r in self.runs),
+            "input tokens of Contexer's agents": Spend(sum(r.tokens_in for r in self.runs), n),
+            "cached input tokens of Contexer's agents": Spend(sum(r.tokens_cached for r in self.runs), n),
+            "output tokens of Contexer's agents": Spend(sum(r.tokens_out for r in self.runs), n),
+            "cost of Contexer's agents": Spend.of_costs(r.crew_cost_usd for r in self.runs),
+        }
 
 
 async def run_repair_bench(
@@ -87,6 +111,7 @@ async def run_repair_bench(
     only: list[str] | None = None,
     bugs: list[str] | None = None,
     limit: int | None = None,
+    sample: int | None = None,
     rounds: int = 2,
     repair_only: bool = False,
     repeats: int = 1,
@@ -95,7 +120,13 @@ async def run_repair_bench(
     runner: CheckRunner | None = None,
     on_run: Callable[[RepairRun], None] | None = None,
 ) -> RepairReport:
-    """Run every chosen bug, ``repeats`` times over. ``make_agent`` is called once per run, for a clean session."""
+    """Run every chosen bug, ``repeats`` times over. ``make_agent`` is called once per run, for a clean session.
+
+    ``sample`` runs only that many of the bugs ``only`` and ``bugs`` left, the same ones every time and
+    spread over the apps (:func:`sampled`). ``limit`` takes the first bugs instead, so the two are not combined.
+    """
+    if sample is not None and limit is not None:
+        raise ValueError("--sample and --limit both cut the suite down: use --sample (spread over the apps) or --limit (the first bugs)")
     apps = discover(Path(fixtures_root), only)
     chosen = [(app, bug) for app in apps for bug in app.bugs]
     if bugs:
@@ -109,6 +140,9 @@ async def run_repair_bench(
 
     started = time.monotonic()
     report = RepairReport(repair_only=repair_only, rounds=rounds, repeats=repeats)
+    if sample is not None and sample < len(chosen):
+        chosen = sampled(chosen, sample)
+        report.sample, report.cases = sample, [f"{app.name}/{bug.name}" for app, bug in chosen]
     # No Planner: this suite measures the repair loop, and its published numbers were made without a brief.
     settings = RunSettings(max_repair_rounds=rounds + (1 if repair_only else 0), replay_others=False, plan=False)
     workspaces: dict[str, Workspace] = {}
@@ -127,6 +161,13 @@ async def run_repair_bench(
     report.score = _score(report.runs, repair_only)
     report.duration_seconds = time.monotonic() - started
     return report
+
+
+def sampled(chosen: list[tuple[FixtureApp, Variant]], n: int) -> list[tuple[FixtureApp, Variant]]:
+    """``n`` of the chosen bugs, in the order they run: one from each app in turn, each app's bugs in name order."""
+    by_app = [[pair for pair in chosen if pair[0].name == name] for name in dict.fromkeys(app.name for app, _ in chosen)]
+    picked = spread(by_app, n)
+    return [pair for pair in chosen if pair in picked]
 
 
 async def _one(
@@ -156,7 +197,12 @@ async def _one(
         run.terminal = outcome.terminal
         run.fixed = outcome.terminal == "succeeded"
         run.attempts = len(outcome.attempts)
-        run.cost_usd = outcome.cost_usd
+        # The run adds a turn with no price up as 0.0, so a total of zero is a cost nobody reported.
+        run.cost_usd = outcome.cost_usd or None
+        run.tokens_in = sum(used.tokens_in for used in outcome.agents)
+        run.tokens_cached = sum(cached(used) for used in outcome.agents)
+        run.tokens_out = sum(used.tokens_out for used in outcome.agents)
+        run.crew_cost_usd = outcome.crew_cost_usd
         run.error = outcome.reason if not run.fixed else ""
         run.moves = [d.move for d in outcome.triage]
     except Exception as exc:  # one bug that cannot be run must not end a benchmark of forty
@@ -201,7 +247,7 @@ def _score(mine: list[RepairRun], repair_only: bool) -> RepairScore:
         after_repair=sum(r.fixed and r.attempts >= first and r.attempts > 1 for r in mine),
         attempts=sum(r.attempts for r in mine),
         seconds=sum(r.duration_seconds for r in mine),
-        cost_usd=sum(r.cost_usd for r in mine),
+        cost_usd=Spend.of_costs(r.cost_usd for r in mine).total,
     )
 
 
@@ -225,7 +271,10 @@ def results_markdown(report: RepairReport) -> str:
         f"| {s.bugs} | {s.fixed} | {s.first_try} | {s.after_repair} | {s.attempts} | {s.seconds / 60:.1f} | {cost} |",
         "",
         f"Rates: {sentence(report.rates())}.",
+        "",
+        f"Tokens and cost (totals and plain means per run, no interval): {sentence(report.spend())}.",
     ]
+    lines += sample_line(report.sample, report.cases)
     if report.repeats > 1:
         lines += ["", f"Each bug ran {report.repeats} times; the table counts runs."]
     unfixed = [r for r in report.runs if not r.fixed]
