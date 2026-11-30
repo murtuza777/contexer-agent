@@ -105,7 +105,9 @@ class ReviewResult(BaseModel):
     steps: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
+    tokens_cached: int = 0
     cost_usd: float | None = None
+    model: str | None = None
     error: str = ""
 
     @property
@@ -616,6 +618,7 @@ async def review(
     result.status = ran.status
     result.steps, result.tokens_in, result.tokens_out = ran.steps, ran.tokens_in, ran.tokens_out
     result.cost_usd, result.error = ran.cost_usd, ran.error
+    result.tokens_cached, result.model = ran.tokens_cached, ran.model
     if isinstance(ran.output, Review):
         result.notes += _accepted(ran.output.notes, touched, result.notes, sources)
     result.notes = _ordered(result.notes)[:MAX_NOTES]

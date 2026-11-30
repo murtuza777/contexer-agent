@@ -185,7 +185,9 @@ class DiagnosisResult:
     steps: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
+    tokens_cached: int = 0
     cost_usd: float | None = None
+    model: str | None = None
     error: str = ""
 
 
@@ -235,7 +237,9 @@ async def diagnose(
         steps=ran.steps,
         tokens_in=ran.tokens_in,
         tokens_out=ran.tokens_out,
+        tokens_cached=ran.tokens_cached,
         cost_usd=ran.cost_usd,
+        model=ran.model,
         error=ran.error,
     )
 

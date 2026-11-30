@@ -34,6 +34,12 @@ def says(text: str, tokens: tuple[int, int] = (10, 5)) -> AIMessage:
     )
 
 
+def cached(reply: AIMessage, tokens: int) -> AIMessage:
+    """``reply`` as a provider reports it when ``tokens`` of its input were read from the cache."""
+    usage: Any = {**(reply.usage_metadata or {}), "input_token_details": {"cache_read": tokens}}
+    return reply.model_copy(update={"usage_metadata": usage})
+
+
 Reply = AIMessage | Exception | Callable[[list[BaseMessage]], AIMessage]
 
 

@@ -22,7 +22,7 @@ from contexer.demo import create_demo_project, fixed_app_js
 from contexer.intent.store import IntentStore
 from contexer.llm.chat import ToolCallingError
 from contexer.skills.store import SkillStore
-from tests.fakes import AgentScript, calls, submit
+from tests.fakes import AgentScript, cached, calls, submit
 
 INTENT = "Users can add and complete tasks, and the remaining count stays correct"
 INPUT = {"placeholder": "What needs doing?"}
@@ -654,6 +654,19 @@ def test_the_token_budget_stops_the_agents_and_the_result_says_who_used_what(dem
     # The total in the summary is the sum of what each agent used.
     assert data["tokens_in"] == sum(a["tokens_in"] for a in data["agents"]) == 20
     assert data["tokens_out"] == sum(a["tokens_out"] for a in data["agents"]) == 10
+
+
+def test_the_result_says_what_each_agent_read_from_the_cache_and_on_which_model(demo: Path, scripted: Any) -> None:
+    (demo / "app.js").write_text(fixed_app_js(), encoding="utf-8")
+    scripted(cached(EXPLORE, 7), cached(REPORT_WORKING, 2), submit(summary="Both behaviours work."))
+
+    result = _run(INTENT, "--dir", str(demo))
+
+    assert result.exit_code == 0, result.output
+    data = json.loads((_run_folder(demo) / "result.json").read_text(encoding="utf-8"))
+    by_agent = {a["agent"]: a for a in data["agents"]}
+    assert (by_agent["tester"]["tokens_cached"], by_agent["intent"]["tokens_cached"]) == (9, 0)
+    assert {a["model"] for a in data["agents"]} == {"scripted-model"}
 
 
 def test_bugs_found_before_the_budget_ran_out_are_still_replayed_and_the_prompt_comes_from_the_facts(

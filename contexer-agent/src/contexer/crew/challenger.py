@@ -61,7 +61,9 @@ class ChallengeResult:
     steps: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
+    tokens_cached: int = 0
     cost_usd: float | None = None
+    model: str | None = None
     error: str = ""
 
 
@@ -94,6 +96,7 @@ async def challenge(
     ran = await run_agent(spec, model, [], _task(items, intent, signed_in), run_dir=run_dir, secrets=list(secrets), budget=budget)
     result.status, result.error, result.steps = ran.status, ran.error, ran.steps
     result.tokens_in, result.tokens_out, result.cost_usd = ran.tokens_in, ran.tokens_out, ran.cost_usd
+    result.tokens_cached, result.model = ran.tokens_cached, ran.model
     if not isinstance(ran.output, Verdicts):
         return result  # no second opinion: every finding stands
 

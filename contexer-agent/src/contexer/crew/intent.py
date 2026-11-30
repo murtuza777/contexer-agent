@@ -89,7 +89,9 @@ class IntentResult:
     steps: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
+    tokens_cached: int = 0
     cost_usd: float | None = None
+    model: str | None = None
     error: str = ""
 
 
@@ -139,6 +141,7 @@ async def run_intent(
     ran = await run_agent(agent, model, [], task, run_dir=run_dir, secrets=list(secrets), budget=budget)
     result.status, result.error, result.steps = ran.status, ran.error, ran.steps
     result.tokens_in, result.tokens_out, result.cost_usd = ran.tokens_in, ran.tokens_out, ran.cost_usd
+    result.tokens_cached, result.model = ran.tokens_cached, ran.model
     if not isinstance(ran.output, IntentDraft):
         return result  # the correction is already in the spec; the checks are untouched
     draft = ran.output
@@ -178,6 +181,8 @@ async def run_intent(
         result.steps += again.steps
         result.tokens_in += again.tokens_in
         result.tokens_out += again.tokens_out
+        result.tokens_cached += again.tokens_cached
+        result.model = again.model or result.model
         if again.cost_usd is not None:
             result.cost_usd = (result.cost_usd or 0.0) + again.cost_usd
         wanted = {check_id for check_id, _raw, _why in invalid}

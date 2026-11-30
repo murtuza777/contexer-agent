@@ -100,7 +100,9 @@ class TesterResult:
     tool_calls: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
+    tokens_cached: int = 0
     cost_usd: float | None = None
+    model: str | None = None
     duration_seconds: float = 0.0
     error: str = ""
     transcript: Path | None = None
@@ -213,7 +215,9 @@ async def run_tester(
         tool_calls=result.tool_calls,
         tokens_in=result.tokens_in,
         tokens_out=result.tokens_out,
+        tokens_cached=result.tokens_cached,
         cost_usd=result.cost_usd,
+        model=result.model,
         duration_seconds=result.duration_seconds,
         error=result.error,
         transcript=result.transcript,
