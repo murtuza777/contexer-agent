@@ -243,6 +243,47 @@ Challenger stays as a filter for other mistakes. On `todo` it cost nothing:
 alarms, every app started. The stub reports nothing; this is the floor.
 [tester-results/stub.md](tester-results/stub.md).
 
+## What the prompt cache saves (measures the cost of an agent's input)
+
+### Azure AI Foundry `gpt-5.4`, 2026-11-30
+
+`contexer test` on fresh copies of the `members` fixture, `--no-skills`, the
+same intent each time, one run after the other. Tokens are what the provider
+reported; "cached" is the part of the input it read from its prompt cache.
+
+| Run | Agent | Calls | Input | Cached | Share | Output |
+| --- | --- | --- | --- | --- | --- | --- |
+| With the cache key, first | Intent | 1 | 2,629 | 0 | 0% | 701 |
+| | Tester | 19 | 129,498 | 121,088 | 94% | 1,887 |
+| With the cache key, repeat | Intent | 1 | 2,629 | 0 | 0% | 771 |
+| | Tester | 24 | 172,627 | 163,840 | 95% | 2,059 |
+| Before the cache key (0.8.0's code), once | Tester | 11 | 66,522 | 53,888 | 81% | not read |
+
+- **Over a whole run, 92% and 93% of the input was read from the cache.**
+  Every Tester call after its first was a hit: the conversation is only
+  added to, so each request starts with the one before it.
+- **The run without the key missed once in the middle** (its fourth call
+  read nothing from the cache) and ended at 81%. The 41 later calls of the
+  two runs with the key had no such miss. That is one run against two, so it
+  shows the key does no harm and suggests it helps; it does not measure by
+  how much.
+- **The repeat did not start warm.** Its first call read nothing from the
+  cache although the system prompt and the tools were the same as a minute
+  before. Each fixture copy is a different folder, so the two runs had
+  different keys; a second run in the same project was not measured.
+- **The Intent agent is 2% of a run's input** (2,629 of 132,127 tokens), in
+  one call, so it has no earlier request to reuse. Storing its result
+  would save 2%: `COST-8` is not built.
+- **Input is about 50 times the output** (132,127 to 2,588), so the price of
+  input, and of cached input, decides what a run costs.
+- The cost in dollars is not in this table: the model's record has no price
+  for this deployment, and no rates were set, so Contexer reports the cost
+  as unknown rather than guess.
+
+Not measured: a model with no prompt cache (the open models on the same
+service), where a shorter conversation would matter more than a stable one;
+a run long enough to clear old results (`CTX-6`); `effort` (`MOD-6`).
+
 ## LLM-compiled contracts (measures the compiler)
 
 ### Pinned free model, 2026-10-26

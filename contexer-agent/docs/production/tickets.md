@@ -662,7 +662,9 @@ INT-2 → DX-1 → DX-3 → DOC-1 → REL-11. BRIEF-1 runs beside INT-1.
   per model object on OpenRouter; cached tokens read from usage
   (`crew/base.py: cached_tokens`) into the transcript (`tokens_cached`)
   and priced at the cached price where the model's record states one.
-  Open: **not measured live**, so the Accept line is not met; the
+  Measured live on 2026-11-30 for Azure `gpt-5.4` (`COST-7`): cached
+  tokens above zero from the second Tester call, 92% of a run's input.
+  Open: not measured for Anthropic or OpenRouter; the
   OpenRouter `session_id` field was written from memory of its API and is
   unverified; a write to the cache is priced as input; the conversation
   after the system prompt is not marked; the project's rate pair has no
@@ -1318,6 +1320,17 @@ with the code, not from the audit.
   `cli/runs_cli.py`, `evidence/test_report.py`.
 - **Accept.** A run with a scripted model that reports cached tokens shows
   them in `run.json` and in `runs --stats`; an old `run.json` loads.
+- **Built 2026-11-30.** `AgentUsage` (`evidence/test_report.py`) has
+  `tokens_cached` and `model`, carried from `run_agent` (`crew/base.py`)
+  through every agent's result and summed in `AgentUsage.add`.
+  `RunOutcome.agent_model` comes from the adapter (`agents/base.py`). `runs
+  --stats` (`cli/runs_cli.py`) shows the cached share from `run.json` and
+  per model from `trace.jsonl`. Tests: `tests/test_run_json_usage.py`. Open:
+  `report.html` does not show the new fields; a provider that reports no
+  cache figure is stored as 0, so "none cached" and "not said" look the
+  same; `agent_model` is null on an agent's own default, except OpenCode,
+  whose adapter always sends a resolved model; the test for an old
+  `run.json` was not seen failing for the right reason.
 
 ### COST-6 A cache key on OpenAI and Azure, and cached input priced
 - **Type.** Cost. **Priority.** P1. **Effort.** S. **Depends on.** COST-5.
@@ -1335,6 +1348,18 @@ with the code, not from the audit.
   carries the key, and it is equal across two runs of the same agent; a
   bill with the cached rate set is lower than without it for the same
   tokens.
+- **Built 2026-11-30.** A `prompt_cache_key` on the OpenAI and Azure branch
+  of `llm/chat.py`, through `model_kwargs` (langchain-openai 1.8.0 has no
+  field for it): `contexer-<hash of the project's path>-<agent>-<hash of the
+  agent's system prompt>`. A refused key is dropped after one repeated call
+  by `_drops_refused`, the wrapper `MOD-6` added for the effort. `[agents]
+  cached_input_usd_per_mtok` beside the rate pair; Anthropic's 5-minute
+  cache write at 1.25 times input (`crew/budget.py`); a test pins that
+  cached and written tokens are not charged twice. Measured: Azure `gpt-5.4`
+  accepts the parameter. Open: no hit rate measured (`COST-7`); OpenAI and
+  Azure cache writes are priced as input; a refused key is not written to
+  the transcript; the 64-character cap on the key is not checked against a
+  provider's limit; the tests were seen failing only as an import error.
 
 ### COST-7 The cache, measured live
 - **Type.** Evaluation. **Priority.** P1. **Effort.** S. **Depends on.**
@@ -1346,6 +1371,15 @@ with the code, not from the audit.
 - **Accept.** The numbers are in `bench/RESULTS.md`, the open line of
   `COST-2` is closed or says what was found instead, and the decision for
   `COST-8` is written down.
+- **Done 2026-11-30.** Two runs with the cache key and one without, in
+  `bench/RESULTS.md` ("What the prompt cache saves"): 92% and 93% of a
+  run's input was read from the cache, every Tester call after its first
+  a hit; the run without the key missed once and ended at 81%. Cost: about
+  370,000 input tokens, most of them cached, on the owner's deployment.
+  Open: one run without the key is not a measurement of what the key
+  adds; a second run in the same project (the same key) was not
+  measured; no model without a cache was measured; dollars are unknown
+  because the deployment has no price in its record.
 
 ### CTX-6 Clearing old results breaks the cache once, not at every step
 - **Type.** Context, cost. **Priority.** P2. **Effort.** S.
@@ -1360,6 +1394,19 @@ with the code, not from the audit.
 - **Files.** `crew/base.py`.
 - **Accept.** A scripted 40-step conversation that passes the limit is
   rewritten at most a few times, not at each step, and the trace says when.
+- **Built 2026-11-30.** Measured first, with a scripted 40-step
+  conversation: the code already cleared everything allowed in one step, and
+  rewrote at every step (36 of 40) only when what is never cleared, a large
+  task or the last three results, was itself over 60% of the window. Now a
+  clearing that leaves the conversation over 35% (`CLEARED_SHARE`) is
+  followed by the next only after 25% more growth, at 80%
+  (`CONTEXT_CEILING`) at the latest: 3 of 40 in the large-task case, 5 of 40
+  unchanged in the ticket's 32,000-token case. `cleared` lines in
+  `trace.jsonl`. Open: when the last three results alone pass 60% of the
+  window, every step still rewrites; a conversation may now reach 80% of the
+  window, not tried on a real model; no saving measured on a live provider;
+  the size after a clearing is estimated from characters; the OpenTelemetry
+  export leaves `cleared` lines out.
 
 ### MOD-6 How hard an agent's model thinks is a setting
 - **Type.** Models, cost. **Priority.** P2. **Effort.** S.
@@ -1374,6 +1421,19 @@ with the code, not from the audit.
 - **Accept.** A model object built with `effort = "low"` for OpenAI or
   Azure sends it; one for a provider that does not take it sends nothing; a
   wrong value is refused when the project is read.
+- **Built 2026-11-30.** `effort` per agent and under `[agents]`
+  (`config/project.py`), sent as `reasoning_effort` (OpenAI, Azure),
+  `reasoning.effort` (OpenRouter) or `output_config.effort` (Anthropic) by
+  `llm/chat.py`, only when the model's record says it takes one
+  (`llm/capabilities.py: _takes_effort`, a rule on the name). A provider
+  that refuses it with a 400 or 422 naming the parameter is called once more
+  without it, and the model object stops sending it. `contexer doctor` shows
+  the setting and says when it is not sent. Measured: Azure `gpt-5.4` on
+  Chat Completions accepts an effort together with a function tool. A first
+  version left GPT-5.4 and later out on reports of a 400 that did not happen
+  there. Open: OpenAI's own API, Anthropic and OpenRouter not tried live;
+  `contexer test --model` ignores the setting; streaming calls are not
+  covered; what an effort saves is not measured.
 
 ### MOD-7 A stronger coding model only for what the first could not fix
 - **Type.** Models, cost. **Priority.** P1. **Effort.** M.
@@ -1393,6 +1453,22 @@ with the code, not from the audit.
   whose second does, the run is proven, the attempts record both models,
   and the switch happens after the set number of repairs. With no
   `escalate_model` a run is unchanged.
+- **Built 2026-11-30.** `[agent] escalate_model` and `escalate_after`
+  (`config/project.py`). `score_attempt` (`graph/nodes.py`) counts repairs
+  in a row that did not raise the best score; `escalation_due`
+  (`graph/facts.py`) and the triage node then choose a fresh session on the
+  second adapter, by rule, without asking the Triage model. Unset,
+  `escalate_after` is 2, or one less than the repair rounds when that is
+  smaller (`cli/run_resources.py: escalate_after_for`). The model is
+  recorded per attempt, with `escalate_model` and `escalated_at` on the run;
+  `--resume` keeps it; four refusals exit 2 before any turn; doctor shows
+  the pair. Tests: `tests/test_escalate.py`. Open: not tried with a live
+  agent; the Triage agent cannot stop or ask on the turn of the switch;
+  `Attempt.model` is written for every run whose agent has a model; two
+  names for one model pass the "equal" check; a `--resume` with other
+  `--rounds` works the count out again; OpenCode's second instance on one
+  server is untested; no flag or environment variable; the benchmark does
+  not use it (`EVAL-2`).
 
 ### EVAL-4 A benchmark that can be afforded twice
 - **Type.** Evaluation. **Priority.** P2. **Effort.** S.
@@ -1405,6 +1481,17 @@ with the code, not from the audit.
 - **Files.** `bench/*.py`, `cli/bench_cli.py`, `bench/README.md`.
 - **Accept.** `--sample 10` picks the same ten bugs twice, from more than
   one app; a comparison of two reports shows cost and tokens.
+- **Built 2026-11-30.** `--sample N` on the tester, reviewer and repair
+  suites (`bench/sample.py`): going round the apps one case each, no
+  randomness; refused on the gate suite and together with `--limit`. Reports
+  record the sample and its cases, and `--compare` says why unlike reports
+  are not compared. Tokens and cost per run and in total, shown in
+  `--compare` as totals and plain means. Tests:
+  `tests/test_bench_sample.py`. Open: a sample is the first cases of each
+  app, not a random draw, so its rates do not estimate the whole suite;
+  unlike reports are found out after the run, not before; the tester's cost
+  leaves out the Challenger's; a repair cost of exactly 0 reads as not
+  reported; time is not compared; not run against a live model.
 
 ### COST-8 The Intent result is reused when nothing changed
 - **Type.** Cost. **Priority.** P3. **Effort.** S. **Depends on.** COST-7.
@@ -1412,6 +1499,10 @@ with the code, not from the audit.
   more of a `contexer test` run's tokens. Then: keep its result in
   `.contexer/` keyed by the words given, the first page and the model, and
   reuse it; `--fresh` asks again.
+- **Closed without building, 2026-11-30.** `COST-7` measured the Intent
+  agent at 2% of a run's input (2,629 of 132,127 tokens, one call). A
+  stored answer that can go stale is not worth 2%. Reopen if a project is
+  found where the Intent agent reads far more.
 
 ### MOD-8 A recommended model for each agent
 - **Type.** Models, cost. **Priority.** P2. **Effort.** S. **Depends on.**

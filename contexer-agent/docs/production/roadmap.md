@@ -261,7 +261,11 @@ person. Every milestone ends with a stop for review.
 - **Objective.** A run costs less on the same model, and a cheap coding
   model is helped by a strong one only where it failed.
 - **Current state.** Planned on 2026-11-30 in [cost.md](cost.md), which
-  lists what was read, what the code already does and the order.
+  lists what was read, what the code already does and the order. Built
+  the same day: `COST-5`, `COST-6`, `CTX-6`, `MOD-6`, `MOD-7`, `EVAL-4`.
+  `COST-7` measured 92% of a run's input read from the cache on Azure
+  `gpt-5.4`. `COST-8` was closed by that measurement. Not done: a run
+  with a second coding model against a live agent, and `MOD-8`.
 - **Required.** `COST-5`, `COST-6`, `COST-7`, `CTX-6`, `MOD-6`, `MOD-7`,
   `EVAL-4`. `COST-8` only if `COST-7` shows it is worth building.
   `MOD-8` after `EVAL-1`.
