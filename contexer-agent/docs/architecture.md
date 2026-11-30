@@ -461,6 +461,7 @@ model adds, and waiting, stopping and resuming, follow under
 | `max_repair_rounds` | 2 | `--rounds`, `[agent] max_repair_rounds` |
 | `budget_usd` | none | `--budget`, `[agent] budget_usd` |
 | `turn_timeout` | 900 s | `[agent] turn_timeout` |
+| `escalate_after` | 2 | `[agent] escalate_after` (used only with `[agent] escalate_model`) |
 | `wall_clock` | 3600 s | — |
 | `judged_policy` | `advisory` | `[gate] judged` |
 
@@ -531,6 +532,45 @@ Per attempt *n*:
    blocked up to 25 lines of what the page offered), the checks already
    passing (keep them passing), the last 25 server-log lines, a revert notice,
    and the repeated failures.
+
+**A second coding model** (`[agent] escalate_model`, `escalate_after`). The
+run starts on `[agent] model` and can switch once to a stronger one. The rule
+is code (`graph/facts.py: escalation_due`), and no model is asked:
+
+- `score` counts in the state, as `stalled`, the repair attempts in a row
+  that did not raise the best score: the number keep-best compares in step 7.
+  A repair that proved one more check sets it to 0; one that failed in the
+  same way, moved the failure, was reverted or left the app not starting adds
+  1. The first attempt is not a repair and is not counted. Checks approved
+  again after a correction set it to 0, and the one repair a review asks for
+  never reaches the count.
+- `triage` then makes the decision itself when `stalled` has reached
+  `escalate_after`, the run is still on the first model, and a fresh session
+  is a legal move (a round and money are left): the move is `fresh_approach`
+  with source `rules`, the Triage model is not called, and `escalated_at` is
+  set to the next attempt. The reason is the line the run prints:
+  "Switching the coding agent to M after N repairs that did not help".
+- `diagnose` writes that turn's prompt as for any fresh session (the first
+  instruction, then what the browser saw) with the Planner's brief after the
+  instruction, and `coder_turn` runs it on the second adapter
+  (`RunContext.coder`), a second instance of the same agent built with
+  `escalate_model`. The files are the ones keep-best left. Every later turn,
+  the review's repair too, uses that adapter and its sessions.
+- Nothing else moves: the switch adds no round, the budgets are the same, and
+  only a check replayed by code proves the work.
+
+`Attempt.model` records the model of each attempt; `RunOutcome` keeps
+`agent_model` (the first), `escalate_model` (the pair that was set) and
+`escalated_at` (the first attempt built with the second model; null when the
+run never switched). `escalated_at` is in the checkpointed state, so a resumed
+run goes on with the model it had reached; a resume that is given no second
+agent for such a run is refused. `cli/run_resources.py: escalation_agent`
+builds the second adapter and refuses, before anything is spent and with exit
+code 2, a setting that would do nothing: an adapter whose `sets_model` is
+false (the scripted agent, whose `--model` is its turns file; Claude Code,
+Codex and OpenCode all take a model), an `escalate_model` equal to the model
+the run starts on, and an `escalate_after` that is not below the repair
+rounds, since the second model would then never get a turn.
 
 **Terminal states**: `succeeded`, `failed_checks`, `needs_human` (only
 unverified checks, or the app did not start, after the last round),
@@ -1820,6 +1860,8 @@ and prints the fix under each problem.
 | `[agent] max_repair_rounds` | 2 | Repair rounds after the first attempt |
 | `[agent] budget_usd` | none | Stop when the agent has spent this much |
 | `[agent] turn_timeout` | 900 | Seconds per agent turn |
+| `[agent] escalate_model` | none | A stronger model for what `model` could not fix ([the run loop](#9-the-run-loop)) |
+| `[agent] escalate_after` | 2 | Repair rounds in a row that did not help before the switch (at least 1, below the rounds) |
 | `[agents] max_usd` | none | One budget in USD for the coding agent and Contexer's agents together; `--max-usd` wins. Read by `run`, `test` and `issue build`. Refused at the start when part of the spend cannot be known |
 | `[agents] input_usd_per_mtok`, `output_usd_per_mtok` | none | Prices per million tokens for every model, used when the provider reports no cost. Without them a call is priced from its model's own record, when that states a price |
 | `[agents.<name>] model`, `provider`, `max_steps` | the default model, the agent's own cap | Per agent: `intent`, `planner`, `tester`, `challenger`, `triage`, `diagnoser`, `reviewer`. Read by `run` and `test`. `provider` needs `model`; a model that cannot be built stops the command |
