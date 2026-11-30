@@ -204,6 +204,38 @@ class EscalationRefused(ValueError):
         self.why, self.remedy = why, remedy
 
 
+DEFAULT_ESCALATE_AFTER = 2
+
+
+def escalate_after_for(project: AgentSettings, rounds: int) -> int:
+    """How many repairs in a row may not help before a run of ``rounds`` repair rounds switches models.
+
+    The one place the number is worked out, for ``contexer run``, the issue build and ``contexer doctor``.
+    Unset, it is 2, lowered so that the last round is the second model's: with the default two rounds the
+    first model gets one repair. A number that was written is kept as written, and refused when it leaves
+    the second model no turn; so is a run with fewer than two rounds, where no number can.
+    """
+    if not project.escalate_model:
+        return project.escalate_after or DEFAULT_ESCALATE_AFTER  # nothing switches; the number is never read
+    raise_rounds = "raise the rounds to at least {} (--rounds, or [agent] max_repair_rounds)."
+    if rounds < 2:
+        raise EscalationRefused(
+            f"[agent] escalate_model would never get a turn: the first model has the first attempt and at least one "
+            f"repair, and the run has {rounds} repair round{'' if rounds == 1 else 's'}",
+            raise_rounds.format(2),
+        )
+    after = project.escalate_after
+    if after is None:
+        return min(DEFAULT_ESCALATE_AFTER, rounds - 1)
+    if after >= rounds:
+        raise EscalationRefused(
+            f"[agent] escalate_model would never get a turn: the switch comes after {after} repair "
+            f"round{'' if after == 1 else 's'} that did not help, and the run has {rounds}",
+            f"set escalate_after below {rounds}, or " + raise_rounds.format(after + 1),
+        )
+    return after
+
+
 def escalation_agent(project: AgentSettings, name: str, first: CodingAgentAdapter, *, rounds: int) -> CodingAgentAdapter | None:
     """The same coding agent on ``[agent] escalate_model``, or None when the project sets no second model.
 
@@ -227,14 +259,7 @@ def escalation_agent(project: AgentSettings, name: str, first: CodingAgentAdapte
             f"[agent] escalate_model is '{second}', the same model the run starts on",
             "name a stronger model in contexer.toml, or remove escalate_model.",
         )
-    after = project.escalate_after
-    if after >= rounds:
-        raise EscalationRefused(
-            f"[agent] escalate_model would never get a turn: the switch comes after {after} repair "
-            f"round{'' if after == 1 else 's'} that did not help, and the run has {rounds}",
-            (f"set escalate_after below {rounds}, or " if rounds > 1 else "")
-            + f"raise the rounds to at least {after + 1} (--rounds, or [agent] max_repair_rounds).",
-        )
+    escalate_after_for(project, rounds)  # refuses a pair that leaves the second model no turn
     return stronger
 
 

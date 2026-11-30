@@ -461,7 +461,7 @@ model adds, and waiting, stopping and resuming, follow under
 | `max_repair_rounds` | 2 | `--rounds`, `[agent] max_repair_rounds` |
 | `budget_usd` | none | `--budget`, `[agent] budget_usd` |
 | `turn_timeout` | 900 s | `[agent] turn_timeout` |
-| `escalate_after` | 2 | `[agent] escalate_after` (used only with `[agent] escalate_model`) |
+| `escalate_after` | 2, or rounds − 1 when that is less | `[agent] escalate_after` (used only with `[agent] escalate_model`) |
 | `wall_clock` | 3600 s | — |
 | `judged_policy` | `advisory` | `[gate] judged` |
 
@@ -568,9 +568,15 @@ agent for such a run is refused. `cli/run_resources.py: escalation_agent`
 builds the second adapter and refuses, before anything is spent and with exit
 code 2, a setting that would do nothing: an adapter whose `sets_model` is
 false (the scripted agent, whose `--model` is its turns file; Claude Code,
-Codex and OpenCode all take a model), an `escalate_model` equal to the model
-the run starts on, and an `escalate_after` that is not below the repair
-rounds, since the second model would then never get a turn.
+Codex and OpenCode all take a model), and an `escalate_model` equal to the
+model the run starts on. The count is worked out in one place,
+`escalate_after_for`, for `contexer run`, the issue build and `contexer
+doctor`. `[agent] escalate_after` is unset (None) by default: the count is
+then 2, lowered to the rounds minus 1 so the last round is the second
+model's (one repair with the default 2 rounds). A count that was written is
+kept as written and refused when it is not below the repair rounds; a run
+with fewer than 2 rounds is refused whatever the count, since the second
+model would never get a turn.
 
 **Terminal states**: `succeeded`, `failed_checks`, `needs_human` (only
 unverified checks, or the app did not start, after the last round),
@@ -1861,7 +1867,7 @@ and prints the fix under each problem.
 | `[agent] budget_usd` | none | Stop when the agent has spent this much |
 | `[agent] turn_timeout` | 900 | Seconds per agent turn |
 | `[agent] escalate_model` | none | A stronger model for what `model` could not fix ([the run loop](#9-the-run-loop)) |
-| `[agent] escalate_after` | 2 | Repair rounds in a row that did not help before the switch (at least 1, below the rounds) |
+| `[agent] escalate_after` | unset: 2, or rounds − 1 when that is less | Repair rounds in a row that did not help before the switch (at least 1, below the rounds) |
 | `[agents] max_usd` | none | One budget in USD for the coding agent and Contexer's agents together; `--max-usd` wins. Read by `run`, `test` and `issue build`. Refused at the start when part of the spend cannot be known |
 | `[agents] input_usd_per_mtok`, `output_usd_per_mtok` | none | Prices per million tokens for every model, used when the provider reports no cost. Without them a call is priced from its model's own record, when that states a price |
 | `[agents.<name>] model`, `provider`, `max_steps` | the default model, the agent's own cap | Per agent: `intent`, `planner`, `tester`, `challenger`, `triage`, `diagnoser`, `reviewer`. Read by `run` and `test`. `provider` needs `model`; a model that cannot be built stops the command |

@@ -18,7 +18,7 @@ import contexer
 from contexer.agents import AgentTurn, ScriptedAgent, create_agent
 from contexer.cli import app as cli
 from contexer.cli.doctor_cli import project_findings
-from contexer.cli.run_resources import EscalationRefused, escalation_agent
+from contexer.cli.run_resources import EscalationRefused, escalate_after_for, escalation_agent
 from contexer.config.project import AgentSettings, ProjectConfigError, load_project_config
 from contexer.controller import RunOutcome, RunSettings
 from contexer.github.handoff import _attempt_lines
@@ -27,6 +27,7 @@ from contexer.graph.engine import ResumeError
 from contexer.graph.facts import escalation_due
 from tests.fakes import AgentScript, submit
 from tests.loop_helpers import BROKEN_JS, CONTRACT_ID, COUNT_BUG_JS, GOOD_JS, contract, copy_todo, fast_runner
+from tests.test_issue_flow import _post_draft, git, github  # noqa: F401  (a fixture and its helpers)
 
 SMALL, LARGE = "small-model", "large-model"
 
@@ -251,7 +252,7 @@ def _toml(project: Path, text: str) -> None:
 
 
 def test_the_pair_is_read_from_the_project_file(tmp_path: Path) -> None:
-    assert (AgentSettings().escalate_model, AgentSettings().escalate_after) == (None, 2)
+    assert (AgentSettings().escalate_model, AgentSettings().escalate_after) == (None, None)  # unset is not 2
     _toml(tmp_path, '[agent]\nmodel = "sonnet"\nescalate_model = "opus"\nescalate_after = 1\n')
     agent = load_project_config(tmp_path).agent
     assert (agent.model, agent.escalate_model, agent.escalate_after) == ("sonnet", "opus", 1)
@@ -301,11 +302,65 @@ def test_an_agent_whose_model_contexer_cannot_set_is_refused(tmp_path: Path) -> 
         escalation_agent(_settings(escalate_model="opus", escalate_after=1), "scripted", create_agent("scripted", str(turns)), rounds=2)
 
 
-def test_a_switch_that_no_round_is_left_for_is_refused() -> None:
+@pytest.mark.parametrize(("rounds", "after"), [(2, 1), (3, 2), (4, 2), (10, 2)])
+def test_an_unset_count_is_two_lowered_so_the_second_model_gets_the_last_round(rounds: int, after: int) -> None:
+    """Setting only escalate_model works with the default two rounds: one repair for the first model, the last for the second."""
+    project = _settings(escalate_model="opus")
+    assert escalate_after_for(project, rounds) == after
+    assert escalation_agent(project, "claude-code", create_agent("claude-code", "sonnet"), rounds=rounds) is not None
+
+
+def test_a_count_that_was_set_is_kept_and_without_a_second_model_nothing_is_asked() -> None:
+    assert escalate_after_for(_settings(escalate_model="opus", escalate_after=3), 5) == 3
+    assert escalate_after_for(_settings(), 0) == 2 and escalate_after_for(_settings(escalate_after=4), 1) == 4
+
+
+@pytest.mark.parametrize("after", [2, 3])
+def test_a_count_that_was_set_and_no_round_is_left_for_is_refused(after: int) -> None:
     """With two rounds and a switch after two repairs, the second model would never get a turn. That is said, not left to be found."""
-    with pytest.raises(EscalationRefused, match="never get a turn"):
-        escalation_agent(_settings(escalate_model="opus"), "claude-code", create_agent("claude-code", "sonnet"), rounds=2)
-    assert escalation_agent(_settings(escalate_model="opus"), "claude-code", create_agent("claude-code", "sonnet"), rounds=3) is not None
+    project = _settings(escalate_model="opus", escalate_after=after)
+    with pytest.raises(EscalationRefused, match="never get a turn") as refused:
+        escalation_agent(project, "claude-code", create_agent("claude-code", "sonnet"), rounds=2)
+    assert f"at least {after + 1}" in refused.value.remedy and "escalate_after" in refused.value.remedy
+
+
+@pytest.mark.parametrize("rounds", [0, 1])
+def test_with_one_repair_round_there_is_no_turn_for_a_second_model(rounds: int) -> None:
+    for project in (_settings(escalate_model="opus"), _settings(escalate_model="opus", escalate_after=1)):
+        with pytest.raises(EscalationRefused, match="never get a turn") as refused:
+            escalation_agent(project, "claude-code", create_agent("claude-code", "sonnet"), rounds=rounds)
+        assert "at least 2" in refused.value.remedy and "below" not in refused.value.remedy
+
+
+@pytest.mark.anyio
+async def test_with_the_default_rounds_the_second_model_gets_the_last_one(project: Path) -> None:
+    first = _agent(SMALL, _still_wrong(1), _still_wrong(2), _still_wrong(3))
+    second = _agent(LARGE, {"app.js": GOOD_JS})
+    after = escalate_after_for(_settings(escalate_model=LARGE), 2)
+
+    outcome = await _graph(project, first, second, rounds=2, after=after).run(contract(project))
+
+    assert outcome.terminal == "succeeded", outcome.reason
+    assert [a.model for a in outcome.attempts] == [SMALL, SMALL, LARGE]
+
+
+def test_an_issue_build_refuses_it_with_exit_2_before_any_turn(github: Any, tmp_path: Path) -> None:  # noqa: F811
+    fake, root = github
+    (root / "contexer.toml").write_text('[agent]\nescalate_model = "opus"\n', encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "commit", "--quiet", "-m", "a second coding model")
+    _post_draft(fake)
+    turns = tmp_path / "turns.json"
+    turns.write_text(json.dumps([{"app.js": GOOD_JS}]), encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["issue", "build", "7", "--by", "alice", "--dir", str(root), "--agent", "scripted", "--model", str(turns)])
+
+    assert result.exit_code == 2, result.output
+    said = fake.comments[-1]["body"]
+    assert "escalate_model" in said and "scripted" in said
+    assert fake.pulls == []
+    assert (root / "app.js").read_text(encoding="utf-8") == COUNT_BUG_JS  # no turn was run
+    assert not (root / ".contexer" / "contracts" / "todo-basics.json").exists()  # and nothing was approved
 
 
 def test_contexer_run_refuses_it_with_exit_2_before_any_turn(project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -328,7 +383,15 @@ def test_contexer_run_refuses_it_with_exit_2_before_any_turn(project: Path, tmp_
 
 def test_doctor_shows_the_pair_when_it_is_set(project: Path) -> None:
     assert not [f for f in project_findings(project) if f.area == "Coding models"]
-    _toml(project, '[agent]\nmodel = "sonnet"\nescalate_model = "opus"\nescalate_after = 3\n')
+    _toml(project, '[agent]\nmodel = "sonnet"\nescalate_model = "opus"\nescalate_after = 3\nmax_repair_rounds = 4\n')
     [finding] = [f for f in project_findings(project) if f.area == "Coding models"]
     assert finding.status == "ok"
     assert "sonnet" in finding.detail and "opus" in finding.detail and "3 repairs" in finding.detail
+    # An unset count is shown as the run would resolve it: one repair, with the default two rounds.
+    _toml(project, '[agent]\nescalate_model = "opus"\n')
+    [finding] = [f for f in project_findings(project) if f.area == "Coding models"]
+    assert finding.status == "ok" and "after 1 repair that" in finding.detail
+    # A pair that a run would refuse is a failure here too, with what to change.
+    _toml(project, '[agent]\nescalate_model = "opus"\nmax_repair_rounds = 1\n')
+    [finding] = [f for f in project_findings(project) if f.area == "Coding models"]
+    assert finding.status == "fail" and "never get a turn" in finding.detail and "at least 2" in finding.fix

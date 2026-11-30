@@ -174,8 +174,10 @@ class AgentSettings(BaseModel):
     turn_timeout: float = 900.0
     # A stronger model, in the form the agent takes, for what `model` could not fix: the run switches to it
     # once, after `escalate_after` repair rounds in a row that did not raise the best score (graph/facts.py).
+    # Unset, escalate_after is 2, or less when the run has too few rounds for that (cli/run_resources.py:
+    # escalate_after_for); a number written here is taken as written.
     escalate_model: str | None = None
-    escalate_after: int = Field(default=2, ge=1)
+    escalate_after: int | None = Field(default=None, ge=1)
 
     @field_validator("escalate_model")
     @classmethod

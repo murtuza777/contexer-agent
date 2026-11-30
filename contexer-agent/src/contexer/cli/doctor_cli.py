@@ -209,16 +209,22 @@ def project_findings(project: Path) -> list[Finding]:
     findings += _agent_findings(project, settings)
     if settings.agent.escalate_model:
         # The pair as contexer.toml sets it. Whether this agent can switch is asked when a run starts: --agent may differ.
-        after = settings.agent.escalate_after
+        # The number is the one a run with the file's rounds would use; --rounds can change it.
+        from contexer.cli.run_resources import EscalationRefused, escalate_after_for
+
         first = settings.agent.model or "the coding agent's own default"
-        findings.append(
-            Finding(
-                "Coding models",
-                "ok",
-                f"{first} first, then {settings.agent.escalate_model} "
-                f"after {after} repair{'' if after == 1 else 's'} that did not help",
+        try:
+            after = escalate_after_for(settings.agent, settings.agent.max_repair_rounds)
+            findings.append(
+                Finding(
+                    "Coding models",
+                    "ok",
+                    f"{first} first, then {settings.agent.escalate_model} "
+                    f"after {after} repair{'' if after == 1 else 's'} that did not help",
+                )
             )
-        )
+        except EscalationRefused as exc:
+            findings.append(Finding("Coding models", "fail", exc.why, exc.remedy[0].upper() + exc.remedy[1:]))
 
     try:
         contracts = ContractStore(project).list()

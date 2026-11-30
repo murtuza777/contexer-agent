@@ -50,6 +50,7 @@ from contexer.cli.run_resources import (
     coding_spend,
     crew_model,
     crew_models,
+    escalate_after_for,
     escalation_agent,
     run_budget,
 )
@@ -208,7 +209,6 @@ def run(
     except ValueError as exc:
         refuse(str(exc), "--agent takes claude-code, codex or opencode; `contexer doctor` shows which are installed.")
     settings = RunSettings(
-        escalate_after=config.agent.escalate_after,
         max_repair_rounds=rounds if rounds is not None else config.agent.max_repair_rounds,
         budget_usd=budget if budget is not None else config.agent.budget_usd,
         turn_timeout=config.agent.turn_timeout,
@@ -220,6 +220,7 @@ def run(
     )
     try:  # before anything is spent: a second coding model that could never take a turn
         stronger = escalation_agent(config.agent, chosen_agent, agent, rounds=settings.max_repair_rounds)
+        settings.escalate_after = escalate_after_for(config.agent, settings.max_repair_rounds)
     except EscalationRefused as exc:
         refuse(exc.why, exc.remedy)
     crew_budget = run_budget(config, max_usd)

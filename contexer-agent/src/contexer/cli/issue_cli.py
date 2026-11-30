@@ -39,6 +39,7 @@ from contexer.cli.run_cli import (
     check_free_quota,
     choose_agent,
     crew_models,
+    escalate_after_for,
     escalation_agent,
     execute_graph,
     one_engine,
@@ -241,6 +242,7 @@ def build(
         repair_rounds = rounds if rounds is not None else config.agent.max_repair_rounds
         try:  # as `contexer run` does: a second coding model that could never take a turn is refused, not ignored
             stronger = escalation_agent(config.agent, chosen_agent, agent, rounds=repair_rounds)
+            switch_after = escalate_after_for(config.agent, repair_rounds)
         except EscalationRefused as exc:
             _stop(console, client, number, str(exc), 2, hand_over)
         # Before anything is spent or approved, as `contexer run` does: a dollar limit that would count
@@ -262,7 +264,7 @@ def build(
         # With a hand-over nothing is posted while the run goes: its lines are kept for the comment the other job posts.
         live = _LiveStatus(client if hand_over is None else None, number, f"Building it with {agent.describe()}, {approved}…")
         settings = RunSettings(
-            escalate_after=config.agent.escalate_after,
+            escalate_after=switch_after,
             max_repair_rounds=repair_rounds,
             budget_usd=budget if budget is not None else config.agent.budget_usd,
             turn_timeout=config.agent.turn_timeout,
