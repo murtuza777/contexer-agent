@@ -45,6 +45,7 @@ Written on 2026-11-24. Proposals for the owner to read and accept.
 | [Research](production/research.md) | The coding agents, the tools that verify them, the models, what developers report, with sources |
 | [Roadmap](production/roadmap.md) | Position, milestones, launch blockers, quality gates, what "ready" means |
 | [Tickets](production/tickets.md) | The backlog behind the roadmap |
+| [Spending less on models](production/cost.md) | Milestone I: what was read about the cost of agents, what the code already does, and the order of the tickets |
 
 ## Research and history
 

@@ -28,6 +28,7 @@ Not listed: what was fixed on 2026-11-24 ([audit.md](audit.md) §4).
 | F | INT-1, INT-2, BRIEF-1, BRIEF-2, CTX-5, DX-1, DX-2, DX-3, DX-4, DX-5, DOC-1 |
 | G | AGT-1, AGT-2, AGT-3, AGT-4 |
 | H | REL-9, REL-10, REL-11, DOC-2, CLN-1 |
+| I | COST-5, COST-6, COST-7, COST-8, CTX-6, MOD-6, MOD-7, MOD-8, EVAL-4 ([cost.md](cost.md)) |
 
 Critical path: SEC-1 → SEC-2 → SEC-4 → REL-1 → REL-3 → REL-5 → INT-1 →
 INT-2 → DX-1 → DX-3 → DOC-1 → REL-11. BRIEF-1 runs beside INT-1.
@@ -1295,3 +1296,125 @@ an agent a person is already using calls Contexer (not built).
   `app_error` end state. Share `_run_blocking` between the Claude Code and
   Codex adapters.
 - **Accept.** No behaviour change; the suite passes.
+---
+
+## Milestone I: spending less on models (2026-11-30)
+
+The plan, the sources and the order are in [cost.md](cost.md). These came
+from reading what is published about the cost of agents and comparing it
+with the code, not from the audit.
+
+### COST-5 Cached tokens and the model in `run.json`
+- **Type.** Cost, monitoring. **Priority.** P1. **Effort.** S.
+- **Problem.** A run's summary cannot say how much of its input was read
+  from a provider's cache, or which model each agent used. Both are only in
+  the per-call files (`OBS-3`, `COST-2`), so two runs cannot be compared
+  from `run.json`.
+- **Do.** `AgentUsage` gains `tokens_cached` and `model`. The coding
+  agent's model is recorded on the run. `contexer runs --stats` shows the
+  cached share of input beside the token counts, and `--json` carries it.
+  A `run.json` written before this still loads.
+- **Files.** `controller/models.py`, `crew/base.py`, `crew/budget.py`,
+  `cli/runs_cli.py`, `evidence/test_report.py`.
+- **Accept.** A run with a scripted model that reports cached tokens shows
+  them in `run.json` and in `runs --stats`; an old `run.json` loads.
+
+### COST-6 A cache key on OpenAI and Azure, and cached input priced
+- **Type.** Cost. **Priority.** P1. **Effort.** S. **Depends on.** COST-5.
+- **Problem.** Azure and OpenAI cache a prompt's start on their own, and a
+  `prompt_cache_key` raises the chance that related requests reach the same
+  cache. Contexer sends none. With the project's rate pair, cached input is
+  priced as normal input, so a real saving shows as none.
+- **Do.** Send a `prompt_cache_key` on OpenAI and Azure: the same for every
+  call of one agent in one project, different between agents. Add
+  `cached_input_usd_per_mtok` beside the rate pair in `[agents]`. Price a
+  cache write when the provider reports one.
+- **Files.** `llm/chat.py`, `llm/factory.py`, `crew/budget.py`,
+  `config/project.py`.
+- **Accept.** The request an OpenAI or Azure model object would send
+  carries the key, and it is equal across two runs of the same agent; a
+  bill with the cached rate set is lower than without it for the same
+  tokens.
+
+### COST-7 The cache, measured live
+- **Type.** Evaluation. **Priority.** P1. **Effort.** S. **Depends on.**
+  COST-5, COST-6. **Needs.** Under $2 on the owner's Azure deployment.
+- **Do.** One `contexer test` run on the `members` fixture and one repeat
+  straight after it, on Azure `gpt-5.4`. Record for each agent: calls,
+  input tokens, cached tokens, output tokens, cost. Say what share of input
+  was cached in the first run and in the repeat.
+- **Accept.** The numbers are in `bench/RESULTS.md`, the open line of
+  `COST-2` is closed or says what was found instead, and the decision for
+  `COST-8` is written down.
+
+### CTX-6 Clearing old results breaks the cache once, not at every step
+- **Type.** Context, cost. **Priority.** P2. **Effort.** S.
+- **Problem.** Replacing an old tool result changes an earlier message,
+  which voids the provider's cache from that message on. If a conversation
+  stays near the limit, a result may be replaced at every step, and every
+  step then pays the full price for the whole conversation.
+- **Do.** First establish, with a test, how often `_drop_old_results`
+  rewrites once a conversation has passed the limit. Then clear in one
+  step, down to a lower mark, so the next clearing is many steps away.
+  Record each clearing in the trace with how many results it replaced.
+- **Files.** `crew/base.py`.
+- **Accept.** A scripted 40-step conversation that passes the limit is
+  rewritten at most a few times, not at each step, and the trace says when.
+
+### MOD-6 How hard an agent's model thinks is a setting
+- **Type.** Models, cost. **Priority.** P2. **Effort.** S.
+- **Problem.** A reasoning model bills its thinking as output. Triage and
+  the Challenger make small decisions and get the provider's default.
+- **Do.** `[agents.<name>] effort = "low" | "medium" | "high"`, and
+  `[agents] effort` for all of them. It is sent only to a provider and
+  model known to accept it, and left out otherwise. Unset means what
+  happens today. `contexer doctor` shows the setting.
+- **Files.** `config/project.py`, `cli/run_resources.py`, `llm/chat.py`,
+  `llm/factory.py`, `cli/doctor_cli.py`, `docs/usage.md`.
+- **Accept.** A model object built with `effort = "low"` for OpenAI or
+  Azure sends it; one for a provider that does not take it sends nothing; a
+  wrong value is refused when the project is read.
+
+### MOD-7 A stronger coding model only for what the first could not fix
+- **Type.** Models, cost. **Priority.** P1. **Effort.** M.
+- **Problem.** The coding agent has one model for the whole run. A cheap
+  model that cannot pass one check keeps trying until the rounds run out; a
+  strong model is paid for the checks a cheap one would have passed.
+- **Do.** `[agent] escalate_model` and `[agent] escalate_after` (repair
+  rounds, default 2). When that many repairs in a row leave the same checks
+  failing, the next coding turn starts a new session on the stronger model
+  with the first instruction and what the browser saw. Code decides: no
+  model judges its own answer. The model of every attempt is in `run.json`
+  and the run view says when it changed. Refused at the start for a coding
+  agent whose model cannot be set.
+- **Files.** `config/project.py`, `graph/nodes.py`, `graph/state.py`,
+  `agents/*.py`, `controller/models.py`, `cli/run_cli.py`, `cli/view.py`.
+- **Accept.** With a scripted agent whose first model never passes and
+  whose second does, the run is proven, the attempts record both models,
+  and the switch happens after the set number of repairs. With no
+  `escalate_model` a run is unchanged.
+
+### EVAL-4 A benchmark that can be afforded twice
+- **Type.** Evaluation. **Priority.** P2. **Effort.** S.
+- **Problem.** A full tester suite is about 14 million tokens on one model,
+  so nothing is re-run. `--limit` takes the first bugs, which are all from
+  the first apps. Comparisons report counts, not cost (`EVAL-3`).
+- **Do.** `--sample N` on the suites: the same N bugs every time, spread
+  over the apps. Reports carry input, cached and output tokens and the cost
+  per case, and `--compare` shows them.
+- **Files.** `bench/*.py`, `cli/bench_cli.py`, `bench/README.md`.
+- **Accept.** `--sample 10` picks the same ten bugs twice, from more than
+  one app; a comparison of two reports shows cost and tokens.
+
+### COST-8 The Intent result is reused when nothing changed
+- **Type.** Cost. **Priority.** P3. **Effort.** S. **Depends on.** COST-7.
+- **Do.** Build only if `COST-7` shows the Intent agent takes a tenth or
+  more of a `contexer test` run's tokens. Then: keep its result in
+  `.contexer/` keyed by the words given, the first page and the model, and
+  reuse it; `--fresh` asks again.
+
+### MOD-8 A recommended model for each agent
+- **Type.** Models, cost. **Priority.** P2. **Effort.** S. **Depends on.**
+  EVAL-1. **Needs the owner:** the small and open models deployed.
+- **Do.** From the matrix, state for each agent the cheapest measured model
+  that did as well as the baseline, and have `contexer setup` offer it.
