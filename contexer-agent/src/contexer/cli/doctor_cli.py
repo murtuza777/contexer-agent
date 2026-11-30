@@ -24,7 +24,7 @@ from contexer.llm import discovery
 from contexer.llm.capabilities import ModelCapabilities, model_capabilities
 
 if TYPE_CHECKING:
-    from contexer.config.project import AuthSettings
+    from contexer.config.project import AuthSettings, ProjectConfig
 
 Status = Literal["ok", "warn", "fail"]
 _MARK = {"ok": "pass", "warn": "warn", "fail": "fail"}
@@ -206,6 +206,7 @@ def project_findings(project: Path) -> list[Finding]:
             )
     if settings.auth is not None:
         findings.append(_sign_in_finding(project, settings.auth))
+    findings += _agent_findings(project, settings)
 
     try:
         contracts = ContractStore(project).list()
@@ -256,16 +257,66 @@ def _sign_in_finding(project: Path, auth: AuthSettings) -> Finding:
     return Finding("Sign-in", "ok", f"[auth] signs in at {auth.url}{using}")
 
 
-def _model_findings(provider: str, model: str) -> list[Finding]:
-    """Each capability of the configured model and where it is known from (no model request is made)."""
+def _agent_findings(project: Path, settings: ProjectConfig) -> list[Finding]:
+    """One line for each agent ``[agents]`` gives a model or an effort: the model it runs on, and the effort beside it.
+
+    An effort that is asked for and not sent is a warning that says why: the run itself leaves it out
+    without a word (``build_model``), because a provider that does not know the parameter refuses the call.
+    """
+    from contexer.cli.gate_cli import compiler_llm
+    from contexer.config.project import CREW_AGENTS
+
+    findings: list[Finding] = []
+    default = None
+    records: dict[tuple[str, str], ModelCapabilities] = {}  # agents usually share a model: its record is read once
+    for name in CREW_AGENTS:
+        chosen, effort = settings.agents.for_agent(name), settings.agents.effort_for(name)
+        if not chosen.model and not effort:
+            continue
+        provider = (chosen.provider or settings.compiler.provider) if chosen.model else None
+        model = chosen.model
+        if not provider:  # as `build_model` chooses: the drafting model's provider, and its model when none is named
+            default = default or compiler_llm(project)
+            if default is None:
+                findings.append(Finding(f"Agent {name}", "warn", "no model is configured for it to run on", "Run `contexer setup`"))
+                continue
+            provider, model = default.name, model or default.model
+        key = (provider, model or "")
+        if key not in records:
+            records[key] = _record(*key)
+        record = records[key]
+        detail = f"{record.provider} · {record.model}"
+        if not effort:
+            findings.append(Finding(f"Agent {name}", "ok", detail))
+        elif record.reasoning_effort.value:
+            findings.append(Finding(f"Agent {name}", "ok", f"{detail} · effort {effort}"))
+        else:
+            findings.append(
+                Finding(
+                    f"Agent {name}",
+                    "warn",
+                    f'{detail} · effort = "{effort}" is set and not sent ({record.reasoning_effort.origin()})',
+                    "It runs at the provider's default. Remove effort for this agent, or give it a model that takes one",
+                )
+            )
+    return findings
+
+
+def _record(provider: str, model: str) -> ModelCapabilities:
+    """The record of the model a run would use (no model request is made). Assumptions when it cannot be looked up."""
     from contexer.llm.base import LLMError
     from contexer.llm.chat import resolve_model
 
     try:
-        choice = resolve_model(provider, model)  # the key and the endpoint a run would use
-        record = model_capabilities(choice.spec.id, choice.model, api_key=choice.api_key, base_url=choice.base_url)
+        choice = resolve_model(provider, model or None)  # the key and the endpoint a run would use
+        return model_capabilities(choice.spec.id, choice.model, api_key=choice.api_key, base_url=choice.base_url)
     except (ValueError, LLMError):  # a provider outside the catalog, or one with no key or endpoint yet
-        record = ModelCapabilities(provider=provider, model=model)
+        return ModelCapabilities(provider=provider, model=model)
+
+
+def _model_findings(provider: str, model: str) -> list[Finding]:
+    """Each capability of the configured model and where it is known from (no model request is made)."""
+    record = _record(provider, model)
     rows = record.rows()[1:]  # tool calling has its own line: it is the one that can stop the agents
     return [_tool_calling_finding(record), *[Finding(name, "ok", f"{value} ({origin})") for name, value, origin in rows]]
 

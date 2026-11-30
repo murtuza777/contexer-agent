@@ -78,6 +78,8 @@ class LimitSettings(BaseModel):
 
 
 CREW_AGENTS = ("intent", "planner", "tester", "challenger", "triage", "diagnoser", "reviewer")
+# How hard a reasoning model thinks before it answers: the three values every provider with the setting takes.
+Effort = Literal["low", "medium", "high"]
 
 
 def _provider_id(value: str | None) -> str | None:
@@ -90,13 +92,14 @@ def _provider_id(value: str | None) -> str | None:
 
 
 class CrewAgentSettings(BaseModel):
-    """One of Contexer's own agents: the model it runs on and how many steps it may take."""
+    """One of Contexer's own agents: the model it runs on, how hard that model thinks and how many steps it may take."""
 
     model_config = ConfigDict(extra="forbid")
 
     provider: str | None = None
     model: str | None = None
     max_steps: int | None = Field(default=None, gt=0)
+    effort: Effort | None = None
 
     @field_validator("provider")
     @classmethod
@@ -119,9 +122,11 @@ class AgentsSettings(BaseModel):
     max_usd = 5.00              # one budget: the coding agent and Contexer's agents together
     input_usd_per_mtok = 2.50   # prices, for a provider that reports none (Azure, most others)
     output_usd_per_mtok = 15.00
+    effort = "medium"           # how hard a reasoning model thinks, for every agent: low, medium or high
 
     [agents.triage]             # intent, planner, tester, challenger, triage, diagnoser, reviewer
     model = "gpt-5.4-mini"      # a cheaper model for a small decision
+    effort = "low"              # the agent's own wins
 
     [agents.reviewer]
     max_steps = 8
@@ -129,6 +134,10 @@ class AgentsSettings(BaseModel):
 
     ``contexer run`` and ``contexer test`` both read it. A model that cannot be built, and a
     provider named with no model, stop the command before it starts.
+
+    A reasoning model bills its thinking as output tokens, which is what ``effort`` is for. It is
+    sent only to a model known to take it (``llm/capabilities.py``), and ``contexer doctor`` says
+    when it is not. Unset, nothing is sent and the provider's default applies.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -136,6 +145,7 @@ class AgentsSettings(BaseModel):
     max_usd: float | None = Field(default=None, gt=0)
     input_usd_per_mtok: float | None = Field(default=None, ge=0)
     output_usd_per_mtok: float | None = Field(default=None, ge=0)
+    effort: Effort | None = None
     intent: CrewAgentSettings = Field(default_factory=CrewAgentSettings)
     planner: CrewAgentSettings = Field(default_factory=CrewAgentSettings)
     tester: CrewAgentSettings = Field(default_factory=CrewAgentSettings)
@@ -148,6 +158,10 @@ class AgentsSettings(BaseModel):
         if name not in CREW_AGENTS:
             raise KeyError(f"there is no agent named '{name}'")
         return getattr(self, name)
+
+    def effort_for(self, name: str) -> Effort | None:
+        """The effort asked for ``name``: its own, else the one for every agent, else None (nothing is sent)."""
+        return self.for_agent(name).effort or self.effort
 
 
 class AgentSettings(BaseModel):

@@ -68,7 +68,7 @@ from contexer.crew.transcript import Masker, Trace, Transcript, tracing_callback
 from contexer.crew.untrusted import UNTRUSTED_RULE
 from contexer.llm.capabilities import capabilities_of
 from contexer.llm.catalog import PROVIDERS, is_azure
-from contexer.llm.chat import clean_error, describe_model, tool_calling_error
+from contexer.llm.chat import clean_error, describe_model, effort_refused, tool_calling_error
 from contexer.llm.structured import CALL_ARGUMENT_KEYS, parse_json_object, parse_printed_call, strict_parameters
 
 AgentStatus = Literal["ok", "step_limit", "timeout", "invalid_output", "model_error", "budget_exhausted"]
@@ -332,6 +332,8 @@ class _Run:
                     for call in reply.invalid_tool_calls
                 ],
                 finish_reason=finish,
+                # Only when it happened: the provider refused `[agents] effort`, and the model runs at its default.
+                **({"effort_refused": dropped} if (dropped := effort_refused(self.model)) else {}),
             )
             self._trace_model(called, reply)
             if await self._handle(reply):
