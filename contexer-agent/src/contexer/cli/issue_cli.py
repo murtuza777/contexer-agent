@@ -33,11 +33,13 @@ from contexer.cli import run_cli
 from contexer.cli.gate_cli import compiler_llm, preview_draft
 from contexer.cli.run_cli import (
     RUN_AGENTS,
+    EscalationRefused,
     _draft,
     _render,
     check_free_quota,
     choose_agent,
     crew_models,
+    escalation_agent,
     execute_graph,
     one_engine,
     run_budget,
@@ -229,12 +231,18 @@ def build(
                     "Read the current draft, then reply `/contexer approve` again."
                 )
             plan = plan_handoff(project)
-            agent = create_agent(*choose_agent(config.agent, agent_name, model))
+            chosen_agent, chosen_model = choose_agent(config.agent, agent_name, model)
+            agent = create_agent(chosen_agent, chosen_model)
             # Before anything is spent, as `contexer run` does: [agents.<name>] names a model per agent.
             crew = run_cli.crew_model(project)
             models = crew_models(project, config, default_provider=config.compiler.provider, agents=RUN_AGENTS) if crew is not None else {}
         except (IssueFlowError, HandoffError, ValueError) as exc:
             _stop(console, client, number, str(exc), 3, hand_over)
+        repair_rounds = rounds if rounds is not None else config.agent.max_repair_rounds
+        try:  # as `contexer run` does: a second coding model that could never take a turn is refused, not ignored
+            stronger = escalation_agent(config.agent, chosen_agent, agent, rounds=repair_rounds)
+        except EscalationRefused as exc:
+            _stop(console, client, number, str(exc), 2, hand_over)
         # Before anything is spent or approved, as `contexer run` does: a dollar limit that would count
         # unknown spend as 0 is refused, and the issue is told why.
         crew_budget = run_budget(config)
@@ -254,7 +262,8 @@ def build(
         # With a hand-over nothing is posted while the run goes: its lines are kept for the comment the other job posts.
         live = _LiveStatus(client if hand_over is None else None, number, f"Building it with {agent.describe()}, {approved}…")
         settings = RunSettings(
-            max_repair_rounds=rounds if rounds is not None else config.agent.max_repair_rounds,
+            escalate_after=config.agent.escalate_after,
+            max_repair_rounds=repair_rounds,
             budget_usd=budget if budget is not None else config.agent.budget_usd,
             turn_timeout=config.agent.turn_timeout,
             judged_policy=config.gate.judged,
@@ -272,6 +281,7 @@ def build(
             yes=True,  # nobody is at a terminal in a workflow: Triage does not stop to ask
             contract=contract,
             on_progress=live.event,
+            escalation=stronger,
         )
         handoff: Handoff | None = None
         handoff_error: str | None = None

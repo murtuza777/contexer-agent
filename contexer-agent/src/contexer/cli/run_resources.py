@@ -196,6 +196,48 @@ _ACCOUNT_PROBLEMS = (
 )
 
 
+class EscalationRefused(ValueError):
+    """``[agent] escalate_model`` cannot do what it says in this run: why, and what to change."""
+
+    def __init__(self, why: str, remedy: str) -> None:
+        super().__init__(f"{why}. {remedy}")
+        self.why, self.remedy = why, remedy
+
+
+def escalation_agent(project: AgentSettings, name: str, first: CodingAgentAdapter, *, rounds: int) -> CodingAgentAdapter | None:
+    """The same coding agent on ``[agent] escalate_model``, or None when the project sets no second model.
+
+    A setting that would do nothing is refused before anything is spent, never run without a word: an
+    agent whose model Contexer does not choose, a second model that is the first, and a switch that the
+    round limit leaves no turn for (the switch adds no round).
+    """
+    second = project.escalate_model
+    if not second:
+        return None
+    if not first.sets_model:
+        raise EscalationRefused(
+            f"[agent] escalate_model is set, but Contexer does not choose the model of the {first.name} agent, so it cannot switch it",
+            "remove escalate_model from contexer.toml, or use claude-code, codex or opencode.",
+        )
+    from contexer.agents import create_agent
+
+    stronger = create_agent(name, second)
+    if stronger.model == first.model:
+        raise EscalationRefused(
+            f"[agent] escalate_model is '{second}', the same model the run starts on",
+            "name a stronger model in contexer.toml, or remove escalate_model.",
+        )
+    after = project.escalate_after
+    if after >= rounds:
+        raise EscalationRefused(
+            f"[agent] escalate_model would never get a turn: the switch comes after {after} repair "
+            f"round{'' if after == 1 else 's'} that did not help, and the run has {rounds}",
+            (f"set escalate_after below {rounds}, or " if rounds > 1 else "")
+            + f"raise the rounds to at least {after + 1} (--rounds, or [agent] max_repair_rounds).",
+        )
+    return stronger
+
+
 def agent_hint(outcome: RunOutcome) -> str | None:
     """What to do when the coding agent itself could not run (no credit, not logged in)."""
     reason = " ".join([outcome.reason, *(a.agent.error or "" for a in outcome.attempts)]).lower()

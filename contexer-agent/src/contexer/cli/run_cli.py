@@ -39,6 +39,7 @@ from contexer.cli.run_approval import (
 )
 from contexer.cli.run_resources import (
     AgentSettingError,
+    EscalationRefused,
     _estimate,
     _limits_line,
     _run_budget_note,
@@ -49,6 +50,7 @@ from contexer.cli.run_resources import (
     coding_spend,
     crew_model,
     crew_models,
+    escalation_agent,
     run_budget,
 )
 from contexer.cli.runview import RunView
@@ -200,11 +202,13 @@ def run(
     except ProjectConfigError as exc:
         refuse(str(exc), "correct contexer.toml, then run again.")
     store = ContractStore(project)
+    chosen_agent, chosen_model = choose_agent(config.agent, agent_name, model)
     try:
-        agent = create_agent(*choose_agent(config.agent, agent_name, model))
+        agent = create_agent(chosen_agent, chosen_model)
     except ValueError as exc:
         refuse(str(exc), "--agent takes claude-code, codex or opencode; `contexer doctor` shows which are installed.")
     settings = RunSettings(
+        escalate_after=config.agent.escalate_after,
         max_repair_rounds=rounds if rounds is not None else config.agent.max_repair_rounds,
         budget_usd=budget if budget is not None else config.agent.budget_usd,
         turn_timeout=config.agent.turn_timeout,
@@ -214,6 +218,10 @@ def run(
         plan=not no_plan,
         agent_steps={name: cap for name in CREW_AGENTS if (cap := config.agents.for_agent(name).max_steps)},
     )
+    try:  # before anything is spent: a second coding model that could never take a turn
+        stronger = escalation_agent(config.agent, chosen_agent, agent, rounds=settings.max_repair_rounds)
+    except EscalationRefused as exc:
+        refuse(exc.why, exc.remedy)
     crew_budget = run_budget(config, max_usd)
     model_for_crew = crew_model(
         project,
@@ -278,6 +286,7 @@ def run(
         origin=ISSUE_ORIGIN.format(number=issue) if issue is not None else "",
         json_output=json_output,
         verbose=verbose,
+        escalation=stronger,
     )
     final = store.load(outcome.contract_id) if outcome.contract_id and store.exists(outcome.contract_id) else None
     _finish(console, outcome, final, handoff_plan, pr, issue, open_report, json_output, screenshots=screenshots)
@@ -546,8 +555,12 @@ def execute_graph(
     models: dict[str, Any] | None = None,
     json_output: bool = False,
     verbose: bool = False,
+    escalation: CodingAgentAdapter | None = None,
 ) -> RunOutcome:
-    """One run: it can wait for an approval or an answer, be stopped, and be resumed."""
+    """One run: it can wait for an approval or an answer, be stopped, and be resumed.
+
+    ``escalation`` is the same coding agent on ``[agent] escalate_model`` (``run_resources.escalation_agent``).
+    """
     from contexer.llm.chat import describe_model
 
     others = [c for c in store.list() if c.status == "approved"] if settings.replay_others else []
@@ -561,7 +574,7 @@ def execute_graph(
     term.fields(
         console,
         [
-            ("Agent", escape(agent.describe())),
+            ("Agent", escape(agent.describe()) + _then_model(escalation, settings)),
             ("Model", decides),
             ("Limits", _limits_line(agent, settings) + _run_budget_note(budget)),
             (
@@ -614,6 +627,7 @@ def execute_graph(
         can_ask=not yes and is_interactive(),
         budget=budget,
         models=models,
+        escalation=escalation,
     )
     held = _take_lock(console, activity, agent, project, resume or "")
     stop.install()
@@ -645,9 +659,19 @@ def execute_graph(
     finally:
         activity.stop()
         agent.close()
+        if escalation is not None:
+            escalation.close()
         held.close()
         stop.remove()  # last: a press while the lock is released must not skip releasing it
     return outcome
+
+
+def _then_model(escalation: CodingAgentAdapter | None, settings: RunSettings) -> str:
+    """The second coding model beside the agent in a run's header, or '' when the run has one model."""
+    if escalation is None:
+        return ""
+    after = settings.escalate_after
+    return f" [dim]· then {escape(escalation.model or '')} after {after} repair{'' if after == 1 else 's'} that did not help[/]"
 
 
 # How a run ended when nothing is committed or pushed: the files were put back, not finished.
@@ -837,6 +861,9 @@ def _render(
     if outcome.engine == "graph" and len(outcome.attempts) > 1:
         kept = f" · attempt {outcome.best_attempt} kept" if outcome.best_attempt else ""
         rows.append(("Attempts", f"{len(outcome.attempts)}{kept}"))
+    if outcome.escalated_at is not None:
+        first = escape(outcome.agent_model or "the agent's default model")
+        rows.append(("Coding model", f"{first}, then {escape(outcome.escalate_model or '')} from attempt {outcome.escalated_at}"))
     for a in listed:
         counts = (
             f"{a.verified} verified · {a.refuted} refuted · {a.unverified} unverified"

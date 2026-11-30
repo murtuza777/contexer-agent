@@ -207,6 +207,18 @@ def project_findings(project: Path) -> list[Finding]:
     if settings.auth is not None:
         findings.append(_sign_in_finding(project, settings.auth))
     findings += _agent_findings(project, settings)
+    if settings.agent.escalate_model:
+        # The pair as contexer.toml sets it. Whether this agent can switch is asked when a run starts: --agent may differ.
+        after = settings.agent.escalate_after
+        first = settings.agent.model or "the coding agent's own default"
+        findings.append(
+            Finding(
+                "Coding models",
+                "ok",
+                f"{first} first, then {settings.agent.escalate_model} "
+                f"after {after} repair{'' if after == 1 else 's'} that did not help",
+            )
+        )
 
     try:
         contracts = ContractStore(project).list()
