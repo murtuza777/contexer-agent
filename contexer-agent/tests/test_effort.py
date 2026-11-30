@@ -20,7 +20,7 @@ from contexer.config.settings import ContexerConfig
 from contexer.llm import capabilities
 from contexer.llm.capabilities import model_capabilities
 from contexer.llm.catalog import PROVIDERS
-from contexer.llm.chat import chat_model, effort_of
+from contexer.llm.chat import chat_model, effort_of, effort_refused
 from contexer.llm.discovery import ModelInfo
 
 AZURE_ENDPOINT = "https://my-resource.services.ai.azure.com/openai/v1"
@@ -97,10 +97,14 @@ def test_a_wrong_effort_is_refused_when_the_project_is_read_and_the_message_name
         ("azure", "team-deployment", False),  # a name that says nothing
         ("openai", "gpt-4o", False),
         ("openai", "gpt-5-chat-latest", False),
-        # From GPT-5.4 on Chat Completions refuses tool calls with an effort, and the agents call tools.
-        ("openai", "gpt-5.4", False),
-        ("azure", "gpt-5.4-mini", False),
-        ("openai", "gpt-6-sol", False),
+        # No upper version: measured with tools on an Azure gpt-5.4 deployment, and a refusal is survived (below).
+        ("openai", "gpt-5.4", True),
+        ("openai", "gpt-5.5", True),
+        ("azure", "gpt-5.4", True),
+        ("azure", "gpt-5.4-mini", True),
+        ("openai", "gpt-6-sol", True),
+        ("openai", "gpt-5.1-codex", False),  # not a model the agents' API serves
+        ("openai", "gpt-5.2-pro", False),
         ("anthropic", "claude-opus-5-5", True),
         ("anthropic", "claude-sonnet-4-6", True),
         ("anthropic", "claude-haiku-4-5", False),
@@ -212,6 +216,120 @@ def test_with_no_setting_claude_is_sent_no_output_config(monkeypatch: pytest.Mon
     assert "output_config" not in model._get_request_payload([HumanMessage("Go.")])
 
 
+# -- a provider that refuses the effort -------------------------------------------------------------------------
+
+_REFUSAL = {"error": {"message": "Unsupported parameter: 'reasoning_effort' is not supported with this model.", "type": "invalid_request_error", "param": "reasoning_effort"}}  # fmt: skip
+_OTHER_400 = {"error": {"message": "Invalid schema for function 'look': 'page' is required.", "type": "invalid_request_error", "param": "tools"}}
+
+
+def _refusing(refusal: dict[str, Any], named: str) -> tuple[httpx.AsyncClient, list[dict[str, Any]]]:
+    """A provider that answers 400 with ``refusal`` to every request that carries ``named``."""
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(400, json=refusal) if named in bodies[-1] else httpx.Response(200, json=_REPLY)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler)), bodies
+
+
+@pytest.mark.anyio
+async def test_a_refused_effort_is_dropped_the_call_repeated_and_never_sent_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, bodies = _refusing(_REFUSAL, "reasoning_effort")
+    model = chat_model("azure", "gpt-5.4", config=_config(monkeypatch), effort="low", http_async_client=client)
+    assert effort_refused(model) is None
+
+    reply = await model.bind_tools([]).ainvoke("hello")  # an agent holds the bound model
+    assert reply.text == "ok"
+    assert ["reasoning_effort" in body for body in bodies] == [True, False]  # called twice, the second time without it
+    assert effort_of(model) is None and effort_refused(model) == "low"
+
+    await model.ainvoke("again")
+    assert len(bodies) == 3 and "reasoning_effort" not in bodies[2]  # one refusal is enough: no later call tries it
+
+
+@pytest.mark.anyio
+async def test_openrouters_refusal_of_its_reasoning_field_is_survived_the_same_way(monkeypatch: pytest.MonkeyPatch) -> None:
+    refusal = {"error": {"message": "Provider returned error: `reasoning` is not supported by this model", "code": 400}}
+    client, bodies = _refusing(refusal, "reasoning")
+    model = chat_model("openrouter", "vendor/m", config=_config(monkeypatch), effort="high", http_async_client=client)
+    assert (await model.ainvoke("hello")).text == "ok"
+    assert ["reasoning" in body for body in bodies] == [True, False]
+    assert bodies[1]["provider"] == {"require_parameters": True} and bodies[1]["session_id"] == bodies[0]["session_id"]
+    assert effort_of(model) is None and effort_refused(model) == "high"
+
+
+@pytest.mark.anyio
+async def test_a_bad_request_about_something_else_is_raised_and_the_effort_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    import openai
+
+    client, bodies = _refusing(_OTHER_400, "reasoning_effort")
+    model = chat_model("openai", "gpt-5", config=_config(monkeypatch), effort="low", http_async_client=client)
+    with pytest.raises(openai.BadRequestError, match="Invalid schema"):
+        await model.ainvoke("hello")
+    assert len(bodies) == 1 and effort_of(model) == "low" and effort_refused(model) is None
+
+
+@pytest.mark.anyio
+async def test_an_error_that_names_the_effort_and_is_not_a_bad_request_is_raised(monkeypatch: pytest.MonkeyPatch) -> None:
+    import openai
+
+    bodies: list[Any] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(request)
+        return httpx.Response(401, json={"error": {"message": "Bad key (reasoning_effort was low)"}})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    model = chat_model("openai", "gpt-5", config=_config(monkeypatch), effort="low", http_async_client=client)
+    with pytest.raises(openai.AuthenticationError):
+        await model.ainvoke("hello")
+    assert len(bodies) == 1 and effort_of(model) == "low"
+
+
+def _bad_request(kind: Any, message: str) -> Exception:
+    return kind(message, response=httpx.Response(400, request=httpx.Request("POST", "https://provider.example/v1")), body=None)
+
+
+def test_the_call_that_does_not_wait_survives_a_refusal_too_and_so_does_claude(monkeypatch: pytest.MonkeyPatch) -> None:
+    import anthropic
+    import openai
+    from langchain_anthropic import ChatAnthropic
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
+    from langchain_openai import ChatOpenAI
+
+    config = _config(monkeypatch)
+    cases = [
+        (ChatOpenAI, chat_model("azure", "gpt-5.4", config=config, effort="low"), _bad_request(openai.BadRequestError, "Unknown parameter: 'reasoning_effort'.")),
+        (ChatAnthropic, chat_model("anthropic", "claude-opus-5-5", config=config, effort="low"), _bad_request(anthropic.BadRequestError, "output_config.effort: Extra inputs are not permitted")),
+    ]  # fmt: skip
+    for base, model, refusal in cases:
+        sent: list[str | None] = []
+
+        def scripted(self: Any, *_a: Any, _sent: list[str | None] = sent, _refusal: Exception = refusal, **_k: Any) -> ChatResult:
+            _sent.append(effort_of(self))
+            if _sent[-1]:
+                raise _refusal
+            return ChatResult(generations=[ChatGeneration(message=AIMessage("ok"))])
+
+        monkeypatch.setattr(base, "_generate", scripted)
+        assert model.invoke("hello").text == "ok"
+        assert sent == ["low", None] and effort_refused(model) == "low"
+        assert model.invoke("again").text == "ok" and sent == ["low", None, None]
+
+
+def test_a_model_built_with_no_effort_is_the_class_built_today(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.llm.chat import _anthropic_class, _openai_class
+
+    config = _config(monkeypatch)
+    assert type(chat_model("azure", "gpt-5.4", config=config)) is _openai_class(native=True)
+    assert type(chat_model("groq", "llama", config=config)) is _openai_class(native=False)
+    assert type(chat_model("groq", "llama", config=config, effort="low")) is _openai_class(native=False)  # nothing to send: nothing to drop
+    assert type(chat_model("anthropic", "claude-opus-5-5", config=config)) is _anthropic_class()
+    assert effort_refused(chat_model("azure", "gpt-5.4", config=config)) is None
+
+
 # -- the gate: only a model known to take it ------------------------------------------------------------------
 
 
@@ -221,7 +339,8 @@ def test_build_model_sends_the_effort_only_to_a_model_known_to_take_it(tmp_path:
     assert effort_of(build_model(tmp_path, "openai", "gpt-5-mini", effort="high")) == "high"
     assert effort_of(build_model(tmp_path, "anthropic", "claude-opus-5-5", effort="low")) == "low"
     # Asked for and not sent: no error, and nothing in the request.
-    assert effort_of(build_model(tmp_path, "azure", "gpt-5.4", effort="low")) is None
+    assert effort_of(build_model(tmp_path, "azure", "gpt-5.4", effort="low")) == "low"
+    assert effort_of(build_model(tmp_path, "azure", "team-deployment", effort="low")) is None
     assert effort_of(build_model(tmp_path, "groq", "llama", effort="low")) is None
     assert effort_of(build_model(tmp_path, "anthropic", "claude-haiku-4-5", effort="low")) is None
     assert effort_of(build_model(tmp_path, "azure", "gpt-5")) is None  # not asked for
@@ -267,7 +386,7 @@ def test_doctor_shows_the_effort_beside_each_agents_model_and_says_when_it_is_no
         tmp_path,
         '[compiler]\nprovider = "azure"\nmodel = "gpt-5"\n\n'
         '[agents.triage]\neffort = "low"\n\n'
-        '[agents.challenger]\nmodel = "gpt-5.4-mini"\neffort = "low"\n\n'
+        '[agents.challenger]\nmodel = "team-deployment"\neffort = "low"\n\n'
         '[agents.reviewer]\nprovider = "groq"\nmodel = "llama"\neffort = "high"\n\n'
         '[agents.planner]\nmodel = "gpt-5.1"\n',
     )
@@ -277,8 +396,8 @@ def test_doctor_shows_the_effort_beside_each_agents_model_and_says_when_it_is_no
     triage = by_area["Agent triage"]
     assert triage.status == "ok" and "gpt-5" in triage.detail and "effort low" in triage.detail
     challenger = by_area["Agent challenger"]
-    assert challenger.status == "warn" and "gpt-5.4-mini" in challenger.detail and "not sent" in challenger.detail
-    assert "Chat Completions" in challenger.detail  # why
+    assert challenger.status == "warn" and "team-deployment" in challenger.detail and "not sent" in challenger.detail
+    assert "a rule on the model's name" in challenger.detail  # why
     reviewer = by_area["Agent reviewer"]
     assert reviewer.status == "warn" and "llama" in reviewer.detail and "not sent" in reviewer.detail
     planner = by_area["Agent planner"]

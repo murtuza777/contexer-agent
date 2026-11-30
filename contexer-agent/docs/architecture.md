@@ -611,14 +611,20 @@ prompts; `tests/test_controller.py` pins what those produce.
   OpenRouter, `output_config.effort` to Anthropic. OpenRouter's model
   list says which models take it. For the other three it is a rule on
   the model's name, not a measurement: OpenAI's `o1`, `o3`, `o3-mini`,
-  `o4-mini`, `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5.1` and `gpt-5.2`
-  (an Azure deployment counts when it is named after its model), and
-  Claude Opus from 4.5, Sonnet from 4.6 and Fable. Every other model and
-  provider is sent nothing, and `contexer doctor` says so beside the
-  agent. GPT-5.4 and later are left out on purpose: Chat Completions
-  refuses a request with both tools and an effort, and the agents call
-  tools on Chat Completions. A model named on `contexer test --model`
-  runs every agent without the setting.
+  `o4-mini` and GPT from 5 on with no upper version (`gpt-5`,
+  `gpt-5.4-mini`; not the chat, codex and pro variants; an Azure
+  deployment counts when it is named after its model), and Claude Opus
+  from 4.5, Sonnet from 4.6 and Fable. Every other model and provider is
+  sent nothing, and `contexer doctor` says so beside the agent. Measured:
+  an Azure `gpt-5.4` deployment took `reasoning_effort` with a function
+  tool on Chat Completions (2026-11-30). Reports say OpenAI's own API
+  refuses that pair from GPT-5.4 on, which was not measured. So a refusal
+  is made harmless: when a provider answers 400 and the message names the
+  parameter, the model object drops the effort, repeats that one call and
+  sends no effort again (`_drops_refused_effort`, `llm/chat.py`). The
+  agent's transcript then carries `effort_refused` on its model lines.
+  Any other error is raised as it came. A model named on
+  `contexer test --model` runs every agent without the setting.
 - **The estimate** (`crew/estimate.py`) is printed before a run: the most
   coding-agent turns and model calls it can make, from the caps in code.
   It is a ceiling, not a prediction.
@@ -1786,7 +1792,7 @@ and prints the fix under each problem.
 | `[agents] max_usd` | none | One budget in USD for the coding agent and Contexer's agents together; `--max-usd` wins. Read by `run`, `test` and `issue build`. Refused at the start when part of the spend cannot be known |
 | `[agents] input_usd_per_mtok`, `output_usd_per_mtok` | none | Prices per million tokens for every model, used when the provider reports no cost. Without them a call is priced from its model's own record, when that states a price |
 | `[agents.<name>] model`, `provider`, `max_steps` | the default model, the agent's own cap | Per agent: `intent`, `planner`, `tester`, `challenger`, `triage`, `diagnoser`, `reviewer`. Read by `run` and `test`. `provider` needs `model`; a model that cannot be built stops the command |
-| `[agents] effort`, `[agents.<name>] effort` | none: nothing is sent | How hard a reasoning model thinks: `"low"`, `"medium"` or `"high"`; any other value is refused when the file is read. The agent's own wins over `[agents]`. Sent only to a model known to take it (OpenAI and Azure up to GPT-5.2, Claude, and what OpenRouter lists); otherwise left out, and `contexer doctor` says so |
+| `[agents] effort`, `[agents.<name>] effort` | none: nothing is sent | How hard a reasoning model thinks: `"low"`, `"medium"` or `"high"`; any other value is refused when the file is read. The agent's own wins over `[agents]`. Sent only to a model known to take it (OpenAI and Azure reasoning models, Claude, and what OpenRouter lists); otherwise left out, and `contexer doctor` says so. A provider that refuses it costs one repeated call, after which it is no longer sent |
 | `[review] dependency_lookup` | `true` | Whether the review asks npm or PyPI about each package a change adds. `false`: no request, no note. A misspelt key in `[review]` is an error |
 | `[limits] tokens` | 1,500,000 | Tokens (in and out) Contexer's own agents may use in one run |
 | `[limits] cost_usd` | none | Cost limit for the same. Refused at the start when a model that will be called has no known price |

@@ -123,10 +123,13 @@ def model_capabilities(
 # -- reasoning effort ----------------------------------------------------------------------------------
 
 _RULE = "a rule on the model's name, not a measurement"
-# OpenAI's reasoning models up to GPT-5.2, by their own name or a dated snapshot of it. An Azure deployment
-# counts only when it is named after its model.
-_OPENAI_TAKES_EFFORT = re.compile(r"^(o1|o3|o3-mini|o4-mini|gpt-5(-mini|-nano)?|gpt-5\.[12])(-\d{4}-\d{2}-\d{2})?$")
-_OPENAI_REFUSES_EFFORT_WITH_TOOLS = re.compile(r"^gpt-(5\.[4-9]|[6-9])")
+# OpenAI's reasoning models: o1, o3, o4-mini, and GPT from 5 on with no upper version (`gpt-5.4-mini`,
+# `gpt-6-sol`), by their own name or a dated snapshot of it. Not the chat, codex and pro variants, which
+# are other products or are not served on Chat Completions. An Azure deployment counts only when it is
+# named after its model.
+_OPENAI_TAKES_EFFORT = re.compile(
+    r"^(o1|o3|o3-mini|o4-mini|gpt-([5-9]|\d\d)(\.\d+)?(-(?!chat|codex|pro)[a-z]+)?)(-\d{4}-\d{2}-\d{2})?$"
+)
 # The Claude models langchain-anthropic's model table (1.7.10) lists effort levels for: Opus from 4.5,
 # Sonnet from 4.6, Fable. A test holds this against the table of the installed version.
 _CLAUDE_TAKES_EFFORT = re.compile(r"^claude-(opus-(4-[5-9]|[5-9])|sonnet-(4-[6-9]|[5-9])|fable-\d)")
@@ -140,8 +143,10 @@ def _takes_effort(spec: ProviderSpec, model: str, endpoint: str, info: discovery
     and not a measurement: a model the rule does not know gets "no", and so does every other provider,
     because a provider that does not know the parameter may refuse the whole request.
 
-    One "no" is a refusal, not a gap: from GPT-5.4 on, OpenAI's Chat Completions refuses a request that
-    has both tools and an effort, and every agent here calls tools on Chat Completions (``llm/chat.py``).
+    One case was measured: an Azure AI Foundry ``gpt-5.4`` deployment took ``reasoning_effort`` together
+    with a function tool on Chat Completions (2026-11-30). Reports say OpenAI's own API refuses that
+    pair from GPT-5.4 on; that was not measured either way. The rule says yes for those models, and a
+    refusal costs one call: the model object drops the effort and repeats it (``llm/chat.py``).
     """
     name = model.lower()
     if spec.id == "openrouter":
@@ -152,8 +157,6 @@ def _takes_effort(spec: ProviderSpec, model: str, endpoint: str, info: discovery
     if spec.protocol == "anthropic":
         return Fact(bool(_CLAUDE_TAKES_EFFORT.match(name)), "assumed", _RULE)
     if spec.id == "azure" or is_azure(endpoint) or (spec.id == "openai" and endpoint == spec.base_url):
-        if _OPENAI_REFUSES_EFFORT_WITH_TOOLS.match(name):
-            return Fact(False, "assumed", f"{_RULE}: from GPT-5.4 on, Chat Completions refuses tool calls sent with an effort")
         return Fact(bool(_OPENAI_TAKES_EFFORT.match(name)), "assumed", _RULE)
     return Fact(False, "assumed", f"{spec.label} is not known to take one")
 

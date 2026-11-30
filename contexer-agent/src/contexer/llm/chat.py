@@ -124,14 +124,18 @@ def chat_model_from(
     name: ``reasoning_effort`` to OpenAI and Azure, ``reasoning.effort`` to OpenRouter and
     ``output_config.effort`` to Anthropic. A provider with no known name for it is sent nothing. Whether
     this *model* takes it is not checked here: the caller asks the model's record first
-    (``ModelCapabilities.reasoning_effort``), as ``build_model`` does. None changes nothing in the request.
+    (``ModelCapabilities.reasoning_effort``), as ``build_model`` does. None changes nothing in the request,
+    and the class is the one built without it.
+
+    A model built with an effort survives a provider that refuses it: see :func:`_drops_refused_effort`.
     """
     config = config or load_config()
     if choice.spec.protocol == "anthropic":
         # `output_config` and not the class's `effort`: that one also switches adaptive thinking on.
         asked: dict[str, Any] = {"output_config": {"effort": effort}} if effort else {}
+        anthropic_cls = _drops_refused_effort(_anthropic_class()) if effort else _anthropic_class()
         # `model` and `max_tokens` are the documented names; the class declares them as aliases.
-        return _anthropic_class()(
+        return anthropic_cls(
             model=choice.model,  # pyright: ignore[reportCallIssue]
             api_key=choice.api_key,  # type: ignore[arg-type]
             max_tokens=max_tokens or 8192,  # pyright: ignore[reportCallIssue]
@@ -167,6 +171,8 @@ def chat_model_from(
     # OpenAI renamed max_tokens to max_completion_tokens, and Azure's models refuse the old name;
     # the other providers still take max_tokens.
     cls = _openai_class(native=native)
+    if effort and (native or choice.spec.id == "openrouter"):
+        cls = _drops_refused_effort(cls)
     return cls(
         model=choice.model,
         api_key=choice.api_key,  # type: ignore[arg-type]
@@ -177,6 +183,61 @@ def chat_model_from(
         use_responses_api=False,
         **extras,
     )
+
+
+@cache
+def _drops_refused_effort(base: Any) -> Any:
+    """``base`` (a chat model class) that gives the effort up when the provider refuses it.
+
+    Which models take an effort is mostly a rule on their names (``capabilities._takes_effort``), so a
+    provider may answer 400 to a request that carries one. That call is then repeated without it, and
+    the model object sends no effort again; :func:`effort_refused` says it happened. Only a bad request
+    whose message names the parameter counts: every other error is raised as it came.
+    """
+    from pydantic import PrivateAttr
+
+    class DropsRefusedEffort(base):
+        _effort_refused: str | None = PrivateAttr(default=None)
+
+        def _generate(self, *args: Any, **kwargs: Any) -> Any:
+            try:
+                return super()._generate(*args, **kwargs)
+            except Exception as exc:
+                if not _give_up_effort(self, exc):
+                    raise
+            return super()._generate(*args, **kwargs)
+
+        async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+            try:
+                return await super()._agenerate(*args, **kwargs)
+            except Exception as exc:
+                if not _give_up_effort(self, exc):
+                    raise
+            return await super()._agenerate(*args, **kwargs)
+
+    DropsRefusedEffort.__name__ = DropsRefusedEffort.__qualname__ = base.__name__  # errors and traces name the model class
+    DropsRefusedEffort.__doc__ = base.__doc__
+    return DropsRefusedEffort
+
+
+def _give_up_effort(model: Any, exc: BaseException) -> bool:
+    """Take the effort out of ``model`` if ``exc`` is the provider refusing it. False: not that, nothing changed."""
+    effort = effort_of(model)
+    # The name the refusal has to mention: the one this model sends the effort under.
+    if getattr(model, "reasoning_effort", None):
+        named = "reasoning_effort"
+    else:
+        named = "reasoning" if isinstance(getattr(model, "extra_body", None), dict) else "effort"
+    if not effort or getattr(exc, "status_code", None) not in (400, 422) or named not in str(exc).lower():
+        return False
+    if named == "reasoning_effort":
+        model.reasoning_effort = None
+    elif named == "reasoning":
+        model.extra_body = {key: value for key, value in model.extra_body.items() if key != "reasoning"}
+    else:
+        model.output_config = {key: value for key, value in model.output_config.items() if key != "effort"} or None
+    model._effort_refused = effort
+    return True
 
 
 # Anthropic caches a request up to a marker, and only where one is set.
@@ -296,6 +357,15 @@ def effort_of(model: Any) -> str | None:
         or (output.get("effort") if isinstance(output, dict) else None)
     )
     return sent if isinstance(sent, str) else None
+
+
+def effort_refused(model: Any) -> str | None:
+    """The effort this chat model was built with and stopped sending because the provider refused it, or None.
+
+    For whoever reports on a run (an agent's transcript): the model went on at the provider's default.
+    """
+    refused = getattr(getattr(model, "bound", model), "_effort_refused", None)
+    return refused if isinstance(refused, str) else None
 
 
 def uses_free_requests(model: Any) -> bool:
