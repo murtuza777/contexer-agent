@@ -791,6 +791,96 @@ async def test_the_tokens_the_provider_counted_decide_too(tmp_path: Path, monkey
     assert result.status == "ok" and result.dropped_results == 2
 
 
+# -- CTX-6: clearing rewrites the conversation a few times, not at every step --------------------
+
+
+def _rewritten_steps(model: ScriptedChatModel) -> list[int]:
+    """The steps whose request changed a message the request before it had already sent.
+
+    A provider caches a request by its prefix, so each of these steps pays for everything from the
+    changed message on.
+    """
+    steps = []
+    for step in range(1, len(model.seen)):
+        before, now = model.seen[step - 1], model.seen[step]
+        if any(old.content != new.content for old, new in zip(before, now, strict=False)):
+            steps.append(step + 1)
+    return steps
+
+
+def _cleared(run_dir: Path) -> list[dict[str, Any]]:
+    import json
+
+    lines = (run_dir / "trace.jsonl").read_text(encoding="utf-8").splitlines()
+    return [row for row in map(json.loads, lines) if row.get("event") == "cleared"]
+
+
+async def test_a_40_step_run_past_the_limit_is_rewritten_a_few_times(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _window(monkeypatch, 32_000)
+    model = ScriptedChatModel(*[calls(("snapshot", {"n": n})) for n in range(39)], submit(summary="ok", bugs=0))
+    result = await run_agent(_spec(max_steps=40), model, [snapshot], "Test the app.", run_dir=tmp_path)
+
+    assert (result.status, result.steps) == ("ok", 40)
+    # Ten results pass the limit, seven of them go at once, and the next seven steps change nothing.
+    assert _rewritten_steps(model) == [11, 18, 25, 32, 39]
+
+
+async def test_a_large_task_does_not_make_every_step_rewrite_the_conversation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _window(monkeypatch, 128_000)
+    # About 72,000 tokens that are never dropped (a long diff, say): with the last three results the
+    # conversation is over the limit however many older results go.
+    task = "+ a changed line of the diff\n" * 7_500
+    model = ScriptedChatModel(*[calls(("snapshot", {"n": n})) for n in range(39)], submit(summary="ok", bugs=0))
+    result = await run_agent(_spec(max_steps=40), model, [snapshot], task, run_dir=tmp_path)
+
+    assert (result.status, result.steps) == ("ok", 40)
+    # Dropping one more result at each step would rewrite 36 of the 40 requests.
+    assert _rewritten_steps(model) == [5, 18, 31]
+    assert [line["contexer.cleared.results"] for line in _cleared(tmp_path)] == [1, 13, 13]
+    # The newest results are whole in every request, and no request held more than the ceiling.
+    for sent in model.seen[5:]:
+        assert all(len(m.content) > 5_000 for m in [m for m in sent if isinstance(m, ToolMessage)][-3:])
+        assert sum(len(str(m.content)) for m in sent) // 3 <= 128_000 * 0.8 + 2_000
+
+
+async def test_each_clearing_is_a_line_in_the_trace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _window(monkeypatch, 32_000)
+    model = ScriptedChatModel(*[calls(("snapshot", {"n": n})) for n in range(39)], submit(summary="ok", bugs=0))
+    result = await run_agent(_spec(max_steps=40), model, [snapshot], "Test the app.", run_dir=tmp_path)
+
+    lines = _cleared(tmp_path)
+    assert [line["contexer.step"] for line in lines] == _rewritten_steps(model)
+    assert all(line["gen_ai.agent.name"] == "tester" and line["time"] for line in lines)
+    assert sum(line["contexer.cleared.results"] for line in lines) == result.dropped_results == 35
+    for line in lines:
+        before, after = line["contexer.cleared.tokens_before"], line["contexer.cleared.tokens_after"]
+        assert before > 32_000 * 0.6 >= line["contexer.cleared.next_at"]
+        assert 0 < after < 32_000 * 0.35  # under the lower mark, so the next clearing waits for the limit
+    # The transcript's line says the same.
+    dropped = _events(tmp_path, "dropped")
+    assert [(row["step"], row["results"], row["tokens"], row["tokens_after"]) for row in dropped] == [
+        (
+            line["contexer.step"],
+            line["contexer.cleared.results"],
+            line["contexer.cleared.tokens_before"],
+            line["contexer.cleared.tokens_after"],
+        )
+        for line in lines
+    ]
+
+
+async def test_a_run_under_the_limit_is_never_rewritten(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _window(monkeypatch, 128_000)
+    model = ScriptedChatModel(*[calls(("snapshot", {"n": n})) for n in range(29)], submit(summary="ok", bugs=0))
+    result = await run_agent(_spec(max_steps=30), model, [snapshot], "Test the app.", run_dir=tmp_path)
+
+    assert (result.status, result.dropped_results) == ("ok", 0)
+    assert _rewritten_steps(model) == [] and _cleared(tmp_path) == []
+    assert all(len(m.content) > 5_000 for m in model.seen[-1] if isinstance(m, ToolMessage))
+
+
 # -- MOD-4: tools are sent with strict schemas, and a null means "not given" ---------------------
 
 
