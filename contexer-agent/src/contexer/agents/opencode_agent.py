@@ -48,6 +48,8 @@ class OpenCodeAgent(CodingAgentAdapter):
         elif model:
             model_id = model
         self.provider, self.model_id = provider, model_id
+        # Never None here: OpenCode is always sent a model, the one given or the configured one.
+        self.model = f"{provider}/{model_id}"
         self.base_url = (base_url or config.opencode_server_url).rstrip("/")
         self.start_server = start_server
         self._server: ProcessTree | None = None
