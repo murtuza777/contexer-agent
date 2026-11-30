@@ -1049,6 +1049,21 @@ pydantic model) and limits: `max_steps` (30), `timeout` (600 s) and
   window that no catalogue states is not protected. The count is
   `AgentResult.dropped_results`, and the transcript gets a `dropped` line;
   its `tool` lines still hold every result in full.
+- A clearing changes messages a provider has cached, so the request after
+  it is not read from the cache. Every result the rules allow goes in the
+  one step, and the next clearing is many steps away: a 40-step run on a
+  32,000-token window with 5,700-character results is cleared 5 times.
+  When what is never dropped leaves the conversation over 35%
+  (`CLEARED_SHARE`) of the window after a clearing (a long task, say), the
+  next one waits until the conversation has grown by 25% of the window
+  again, and happens at 80% (`CONTEXT_CEILING`) at the latest; before, such
+  a run dropped one result at every step. Each clearing is a `cleared` line
+  in `trace.jsonl` with the agent, the step, the results replaced, the
+  estimated tokens before and after, and the size the next one waits for
+  (`contexer.cleared.*`); the transcript's `dropped` line has the same
+  numbers. Not covered: when the last three results alone fill 60% of the
+  window (20,000-character results on a 32,000-token window), every step
+  still replaces one result.
 - `AgentResult.status`: `ok`, `step_limit`, `timeout`, `invalid_output`,
   `model_error`. It also carries the steps (model calls), tool calls, tokens
   in and out, the duration, and the cost when the provider reports one
@@ -1072,7 +1087,8 @@ line `--json` prints (`graph/engine.py: _context`). Every agent writes one
 tokens in, out and read from cache, finish reason, seconds, cost and whether
 it is an estimate) and one `tool` line per tool call (name, `ok`, `repaired`,
 `text-fallback` or `failed`, seconds), under `gen_ai.*` names, with `contexer.*` for what the
-conventions do not name. It holds no prompt, reply, tool argument or tool
+conventions do not name. An agent also writes a `cleared` line each time it
+replaces old tool results (above); the OTLP export leaves that line out. It holds no prompt, reply, tool argument or tool
 result; those are in the agent's transcript under the same agent and step.
 Every line is masked. `run.json` gets each agent's count of repaired calls
 from this file when the run ends.

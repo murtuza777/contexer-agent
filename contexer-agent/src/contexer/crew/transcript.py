@@ -112,7 +112,8 @@ class Trace:
     """Appends masked JSON lines to ``<run_dir>/trace.jsonl``; does nothing without a run folder.
 
     One file for the whole run: the engine writes each run event as the line ``--json`` prints, and
-    every agent writes one line per model call and per tool call. Those two kinds carry a ``time`` and
+    every agent writes one line per model call and per tool call, and one each time it replaces old
+    tool results (``cleared``). Those kinds carry a ``time`` and
     are named after OpenTelemetry's generative-AI conventions (``gen_ai.*``; what the conventions have
     no name for is ``contexer.*``). The first line says which version of the conventions.
 

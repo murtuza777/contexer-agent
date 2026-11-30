@@ -89,6 +89,12 @@ MAX_TOOL_CALLS_PER_REPLY = 25
 MAX_IDENTICAL_CALLS = 3
 # When the conversation passes this share of the model's context window, old tool results are dropped.
 CONTEXT_SHARE = 0.6
+# A clearing changes messages the provider has cached, so the request after it is paid for in full. One
+# that leaves the conversation under this share is followed by the next at ``CONTEXT_SHARE`` again. One
+# that cannot (what is never dropped is too large) is followed by the next only when the conversation
+# has grown by the distance between the two shares, and at ``CONTEXT_CEILING`` at the latest.
+CLEARED_SHARE = 0.35
+CONTEXT_CEILING = 0.8
 # The window taken for a model whose record does not state one. Most models an agent is run on have at
 # least this; one with less and no stated window is not protected.
 ASSUMED_CONTEXT_WINDOW = 128_000
@@ -254,7 +260,13 @@ class _Run:
         native = record.native_tools
         self._reads_text_calls = not (native.value and native.source != "assumed")
         # Tokens the conversation may hold before old tool results are dropped.
-        self._room = int((record.context_window.value or ASSUMED_CONTEXT_WINDOW) * CONTEXT_SHARE)
+        window = record.context_window.value or ASSUMED_CONTEXT_WINDOW
+        self._room = int(window * CONTEXT_SHARE)
+        # How far the conversation grows between two clearings at the least, and where that stops.
+        self._growth = int(window * (CONTEXT_SHARE - CLEARED_SHARE))
+        self._ceiling = int(window * CONTEXT_CEILING)
+        # The size past which the next clearing happens: ``_room``, or more after one that left too much.
+        self._clear_at = self._room
         # What the provider counted for the last request and its reply, and how many messages that covered.
         self._counted = 0
         self._counted_to = 0
@@ -334,13 +346,19 @@ class _Run:
         results and the newest result of each tool (the page as it is now) are kept. The task, what the
         model itself said or called, a correction and an error are never touched; the transcript still
         has every result in full.
+
+        Every result the rules allow goes in the one step, because the request after a clearing is not
+        read from the provider's cache. When that leaves the conversation over ``CLEARED_SHARE`` of the
+        window (the task or the kept results are large), dropping one more result at each step would
+        void the cache at each step: the next clearing waits until the conversation has grown again,
+        up to ``CONTEXT_CEILING``. The size after a clearing is an estimate from characters.
         """
         size = max(
             _tokens(self.messages),
             # The provider's own count where there is one: it includes the tools' schemas.
             self._counted + _tokens(self.messages[self._counted_to :]) if self._counted else 0,
         )
-        if size <= self._room:
+        if size <= self._clear_at:
             return
         long_results = [
             (index, message)
@@ -351,7 +369,7 @@ class _Run:
         ]
         newest = {message.name: index for index, message in long_results}
         kept = {index for index, _ in long_results[-KEPT_RESULTS:]} | set(newest.values())
-        dropped = 0
+        dropped = freed = 0
         for index, message in long_results:
             if index in kept:
                 continue
@@ -363,9 +381,32 @@ class _Run:
                 note, tool_call_id=message.tool_call_id, name=message.name, status=message.status
             )
             dropped += 1
-        if dropped:
-            self.result.dropped_results += dropped
-            self.transcript.write("dropped", step=self.result.steps, results=dropped, tokens=size, room=self._room)
+            freed += len(str(message.content)) - len(note)
+        if not dropped:
+            return
+        after = max(size - freed // _CHARS_PER_TOKEN, 0)
+        self._clear_at = max(self._room, min(after + self._growth, self._ceiling))
+        self.result.dropped_results += dropped
+        self.transcript.write(
+            "dropped",
+            step=self.result.steps,
+            results=dropped,
+            tokens=size,
+            tokens_after=after,
+            room=self._room,
+            next_at=self._clear_at,
+        )
+        self.trace.call(
+            "cleared",
+            **{
+                "gen_ai.agent.name": self.spec.name,
+                "contexer.step": self.result.steps,
+                "contexer.cleared.results": dropped,
+                "contexer.cleared.tokens_before": size,
+                "contexer.cleared.tokens_after": after,
+                "contexer.cleared.next_at": self._clear_at,
+            },
+        )
 
     async def _handle(self, reply: AIMessage) -> bool:
         """Act on one model reply. True when the run is over."""
