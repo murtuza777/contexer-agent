@@ -88,18 +88,14 @@ def _broken_in(label: str, attempts: list[Attempt]) -> int:
         n = base.n
 
 
-def _used(state: LoopState, agent: str, steps: int, tokens_in: int, tokens_out: int, cost: float | None) -> list[dict[str, Any]]:
-    """The usage list with one agent's call added to its row."""
+def _used(state: LoopState, agent: str, used: Any, cost: float | None) -> list[dict[str, Any]]:
+    """The usage list with one run of an agent (``used``, its result) added to its row."""
     rows = [AgentUsage.model_validate(row) for row in state.get("agents", [])]
     row = next((r for r in rows if r.agent == agent), None)
     if row is None:
         row = AgentUsage(agent=agent)
         rows.append(row)
-    row.steps += steps
-    row.tokens_in += tokens_in
-    row.tokens_out += tokens_out
-    if cost is not None:
-        row.cost_usd = (row.cost_usd or 0.0) + cost
+    row.add(used, cost)
     return [r.model_dump(mode="json") for r in rows]
 
 

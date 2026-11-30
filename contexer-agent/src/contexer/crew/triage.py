@@ -96,7 +96,9 @@ class TriageDecision(BaseModel):
     steps: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
+    tokens_cached: int = 0
     cost_usd: float | None = None
+    model: str | None = None
 
 
 class _Choice(BaseModel):
@@ -168,6 +170,7 @@ async def triage(
     spec = AgentSpec(name="triage", system_prompt=triage_prompt(), output_schema=_Choice, max_steps=max_steps, timeout=120.0, max_output_tokens=1000)
     ran = await run_agent(spec, model, [], _task(situation, legal), run_dir=run_dir, secrets=list(secrets), budget=budget)
     usage = {"steps": ran.steps, "tokens_in": ran.tokens_in, "tokens_out": ran.tokens_out, "cost_usd": ran.cost_usd}
+    usage |= {"tokens_cached": ran.tokens_cached, "model": ran.model}
     if not isinstance(ran.output, _Choice):
         why = f"Triage gave no usable answer ({ran.status}{': ' + ran.error if ran.error else ''}); the rules decided."
         return fallback.model_copy(update={"rejected": why[:_MAX_REASON_CHARS], **usage})

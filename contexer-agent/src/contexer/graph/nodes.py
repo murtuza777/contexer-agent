@@ -133,7 +133,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         updates: dict[str, Any] = {
             "intent_id": result.spec.id,
             "correction": "",
-            "agents": _used(state, "intent", result.steps, result.tokens_in, result.tokens_out, _cost(ctx, result)),
+            "agents": _used(state, "intent", result, _cost(ctx, result)),
         }
         if result.status != "ok":
             ctx.event("strategy", f"The Intent agent did not finish ({result.error or result.status}); the checks are as they were.")
@@ -259,7 +259,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             updates.update(
                 planned=approved,
                 brief=brief,
-                agents=_used(state, "planner", found.steps, found.tokens_in, found.tokens_out, _cost(ctx, found)),
+                agents=_used(state, "planner", found, _cost(ctx, found)),
             )
         if brief and not state["prompt"].endswith(brief):
             updates["prompt"] = with_brief(state["prompt"], brief)
@@ -583,7 +583,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if ctx.shadow.changed_paths(passed, ctx.shadow.snapshot()):
             ctx.shadow.restore(passed)
         if found.status != "scan_only":
-            updates["agents"] = _used(state, "reviewer", found.steps, found.tokens_in, found.tokens_out, _cost(ctx, found))
+            updates["agents"] = _used(state, "reviewer", found, _cost(ctx, found))
             if found.status != "ok":
                 ctx.event("strategy", f"The Reviewer did not finish ({found.error or found.status}); the notes are what a program found.")
         updates["review"] = [note.model_dump(mode="json") for note in found.notes]
@@ -637,7 +637,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             "decisions": [*state.get("decisions", []), decision.model_dump(mode="json")],
         }
         if decision.source == "model" or decision.rejected:
-            updates["agents"] = _used(state, "triage", decision.steps, decision.tokens_in, decision.tokens_out, _cost(ctx, decision))
+            updates["agents"] = _used(state, "triage", decision, _cost(ctx, decision))
         if decision.rejected:
             ctx.event("strategy", decision.rejected)
         if decision.source == "model":
@@ -739,7 +739,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 max_steps=_steps(ctx, "diagnoser", DEFAULT_DIAGNOSER_STEPS),
                 secrets=ctx.secrets(),
             )
-            updates["agents"] = _used(state, "diagnoser", found.steps, found.tokens_in, found.tokens_out, _cost(ctx, found))
+            updates["agents"] = _used(state, "diagnoser", found, _cost(ctx, found))
             if found.status != "ok":
                 ctx.event("strategy", f"The Diagnoser did not finish ({found.error or found.status}); the repair prompt holds what the browser saw, without a cause.")
             section = brief_section(found.brief)

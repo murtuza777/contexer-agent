@@ -114,6 +114,8 @@ class ModelStats(BaseModel):
     calls: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
+    # The part of tokens_in read from the provider's cache. A call that does not say adds nothing.
+    tokens_cached: int = 0
     # None: no call of this model has a known cost. Never 0 for "not known".
     cost_usd: float | None = None
     cost_estimated: bool = False
@@ -144,6 +146,11 @@ class RunStats(BaseModel):
     runs_with_unknown_cost: int = 0
     runs_with_high_note: int = 0
     median_seconds: float = 0.0
+    # What Contexer's own agents used, from the agents of each run.json. tokens_cached is the part of tokens_in
+    # read from a provider's cache; a run.json from before that was recorded adds nothing to it.
+    tokens_in: int = 0
+    tokens_out: int = 0
+    tokens_cached: int = 0
     by_model: list[ModelStats] = Field(default_factory=list)
     # Runs with no model call in a trace: from before 2026-11-26, with no model, or with a trace that cannot be read.
     runs_without_model_calls: int = 0
@@ -176,6 +183,10 @@ def run_stats(project: Path) -> RunStats:
     stats.spent_without_proof = round(sum(spent(r) for r in found if r.get("terminal") != "succeeded"), 2)
     stats.runs_with_high_note = sum(1 for r in found if any(n.get("severity") == "high" for n in r.get("review") or []))
     stats.median_seconds = float(statistics.median(float(r.get("duration_seconds") or 0.0) for r in found))
+    agents = [row for r in found for row in r.get("agents") or [] if isinstance(row, dict)]
+    stats.tokens_in, stats.tokens_out, stats.tokens_cached = (
+        sum(int(row.get(key) or 0) for row in agents) for key in ("tokens_in", "tokens_out", "tokens_cached")
+    )
     return stats
 
 
@@ -215,6 +226,7 @@ def _by_model(folders: list[tuple[Path, dict[str, Any]]]) -> tuple[list[ModelSta
                 row.calls += 1
                 row.tokens_in += int(line.get("gen_ai.usage.input_tokens") or 0)
                 row.tokens_out += int(line.get("gen_ai.usage.output_tokens") or 0)
+                row.tokens_cached += int(line.get("gen_ai.usage.cache_read.input_tokens") or 0)
                 cost = line.get("contexer.cost_usd")
                 if isinstance(cost, (int, float)):
                     row.cost_usd = (row.cost_usd or 0.0) + float(cost)
@@ -268,6 +280,9 @@ def _print_stats(console: Console, stats: RunStats, by_model: bool = False) -> N
     if unknown:
         cost += f" · {_count(unknown, 'run')} with a cost that is not known"
     rows.append(("Cost", cost))
+    if stats.tokens_in or stats.tokens_out:
+        cached = _cached_share(stats.tokens_cached, stats.tokens_in, "read from cache")
+        rows.append(("Agents' tokens", f"{stats.tokens_in:,} in{cached} · {stats.tokens_out:,} out"))
     rows.append(("Review", f"{stats.runs_with_high_note} run(s) with a high-severity note"))
     rows.append(("Typical run", term.duration(stats.median_seconds)))
     term.fields(console, rows)
@@ -291,7 +306,7 @@ def _print_models(console: Console, stats: RunStats) -> None:
                 f"{row.succeeded} of {row.runs}",
                 f"{row.attempts_per_success:g}" if row.attempts_per_success is not None else "",
                 str(row.calls),
-                f"{row.tokens_in:,} / {row.tokens_out:,}",
+                f"{row.tokens_in:,} / {row.tokens_out:,}{_cached_share(row.tokens_cached, row.tokens_in, 'cached')}",
                 _model_cost(row),
                 f"${row.cost_per_success:.2f}" if row.cost_per_success is not None else "",
                 _rate(row.tool_failed, row.tool_calls),
@@ -309,6 +324,13 @@ def _model_cost(row: ModelStats) -> str:
         return "not known"
     text = f"${row.cost_usd:.2f}" + (" estimated" if row.cost_estimated else "")
     return text + (f", {_count(row.calls_without_cost, 'call')} not known" if row.calls_without_cost else "")
+
+
+def _cached_share(cached: int, tokens_in: int, words: str) -> str:
+    """The share of the input that was read from a cache, to stand beside the count. '' when none was reported:
+    a provider that does not say is not shown as 0%.
+    """
+    return f" ({cached / tokens_in:.0%} {words})" if cached and tokens_in else ""
 
 
 def _rate(part: int, whole: int) -> str:

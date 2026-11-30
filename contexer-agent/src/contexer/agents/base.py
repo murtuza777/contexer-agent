@@ -49,6 +49,8 @@ class CodingAgentAdapter(ABC):
     name: str = "agent"
     # Whether a turn says what it cost. Where it does not, a dollar budget cannot be enforced and is refused.
     reports_cost: bool = True
+    # The model the adapter tells its agent to use. None: the agent's own default, which Contexer does not know.
+    model: str | None = None
     _in_flight: set[ProcessTree] | None = None
 
     @abstractmethod

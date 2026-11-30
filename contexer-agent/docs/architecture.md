@@ -1117,6 +1117,21 @@ result; those are in the agent's transcript under the same agent and step.
 Every line is masked. `run.json` gets each agent's count of repaired calls
 from this file when the run ends.
 
+**Usage per agent** (`evidence/test_report.py: AgentUsage`): `run.json`
+(`contexer run`) and `result.json` (`contexer test`) hold one row per agent:
+steps, tokens in and out, `tokens_cached` (the part of the input the provider
+read from its cache; 0 also when it did not say), cost, and `model`, the model
+the agent called as it was asked for. An agent that called more than one
+model in a run has the last one there; the trace has every call. Each agent's
+result carries the numbers out of `run_agent` and `AgentUsage.add` sums them.
+`run.json` also has `agent_model`, the model the coding agent was told to use
+(`--model`, `[agent] model`, `CONTEXER_AGENT_MODEL`); null when it ran on its
+own default, which Contexer does not know. A file written before these fields
+loads with 0 and null. `contexer runs --stats` shows the agents' tokens with
+the cached share of the input, added up from `run.json`; `--by model` shows
+the same share per model, added up from the trace. Both count the same
+replies, so they agree for a run that has both files.
+
 **Masking** (`crew/transcript.py: Masker`): one masker is used in five
 places.
 

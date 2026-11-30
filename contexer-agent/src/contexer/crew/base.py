@@ -129,6 +129,10 @@ class AgentResult:
     tool_calls: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
+    # The part of tokens_in the provider read from its cache. A call that did not say adds nothing.
+    tokens_cached: int = 0
+    # The model that was called, as it was asked for; None when no call was made.
+    model: str | None = None
     # What the provider reports the calls cost (OpenRouter does), else what the run's budget priced them at
     # (the project's rates, or the model's own prices); None when neither is known.
     cost_usd: float | None = None
@@ -690,6 +694,8 @@ class _Run:
         usage = reply.usage_metadata or {}
         self.result.tokens_in += int(usage.get("input_tokens") or 0)
         self.result.tokens_out += int(usage.get("output_tokens") or 0)
+        self.result.tokens_cached += cached_tokens(reply) or 0
+        self.result.model = _model_name(self.model)
         cost = reported_cost(reply)
         if self.budget is not None:
             # The budget knows the prices: a call the provider did not price comes back priced for this model.
