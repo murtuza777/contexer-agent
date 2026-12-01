@@ -1194,6 +1194,17 @@ pydantic model) and limits: `max_steps` (30), `timeout` (600 s) and
   numbers. Not covered: when the last three results alone fill 60% of the
   window (20,000-character results on a 32,000-token window), every step
   still replaces one result.
+- The last step is for the answer (`_last_step`). Before the last model
+  call `max_steps` allows, an agent that has tools is sent one more message,
+  after the results of the step before: this is its last step, and it is to
+  call `submit` now with what it has. That call offers `submit` and no other
+  tool. No tool choice is forced, since not every provider takes one. The
+  transcript gets a `last_step` line with the step, the tools offered and
+  the message. The call keeps the cache key, the effort and the output
+  limit; its tools differ from the steps before, so a provider that caches
+  by prefix reads that one request in full. An agent that hands in earlier
+  never sees the message, and an agent whose only tool is `submit` is never
+  sent it. A model that still does not hand in ends the run as `step_limit`.
 - `AgentResult.status`: `ok`, `step_limit`, `timeout`, `invalid_output`,
   `model_error`. It also carries the steps (model calls), tool calls, tokens
   in and out, the duration, and the cost when the provider reports one
@@ -1206,7 +1217,8 @@ pydantic model) and limits: `max_steps` (30), `timeout` (600 s) and
 limits), then one `model` line per model call (step, seconds, tokens in and
 out, cost, text, tool calls, or the error) and one `tool` line per tool call
 (name, arguments, status, whether it was a repaired call, whether it was
-read from text, result, seconds),
+read from text, result, seconds), a `last_step` line when the agent was told
+its last step had come (above),
 then an `end` line (status, totals, the output).
 
 **Trace** (`crew/transcript.py: Trace`): `runs/<run-id>/trace.jsonl` is one
