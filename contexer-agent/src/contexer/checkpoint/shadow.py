@@ -16,12 +16,25 @@ ignored are removed, which is what makes a revert a real revert.
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import os
 import re
 import subprocess
 from pathlib import Path
 
 SHADOW_DIR = Path(".contexer") / "shadow.git"
+
+# Files that hold a project's secrets, by name, as git ignore patterns. The one list: what is kept out of a
+# snapshot, what the coding agent is not shown in the list of files, and what OpenCode is told to refuse.
+SECRET_FILES = (".env", ".env.local", ".env.*.local", ".dev.vars")
+# Folders that a coding agent's own tools write into a project, at any depth. None is the agent's work, and each
+# can hold what a signed-in page showed, so none reaches a snapshot, a diff, a revert or a hand-over.
+TOOL_LEFTOVERS = (
+    ".playwright-mcp",  # the Playwright MCP server: page-*.yml (the page as text) and console-*.log. Seen pushed to a public repository
+    "playwright-report",  # Playwright's test runner: an HTML report with the screenshots and traces in it
+    "test-results",  # Playwright's test runner: traces, screenshots and videos of each test
+)
+# Not here: .opencode/. `contexer init --agent opencode` writes .opencode/plugins/contexer.js, which is the project's to commit.
 
 # Heavy or generated directories that should never be snapshotted, even in a
 # project with no .gitignore of its own.
@@ -42,13 +55,11 @@ DEFAULT_EXCLUDES = (
     "*.log",
     # Files that hold secrets or local data. A project with no .gitignore still must not lose them on a revert,
     # and they must never reach a diff, a prompt or a pull request.
-    ".env",
-    ".env.local",
-    ".env.*.local",
-    ".dev.vars",
+    *SECRET_FILES,
     "*.db",
     "*.sqlite",
     "*.sqlite3",
+    *(f"{folder}/" for folder in TOOL_LEFTOVERS),
 )
 # Paths git ignored at some snapshot of this project. Once here, a path stays out of every later snapshot.
 _FROZEN_FILE = "contexer-frozen"
@@ -67,6 +78,11 @@ _IDENTITY = {
 
 class SnapshotError(Exception):
     """A git operation on the snapshot repository failed."""
+
+
+def is_secret_file(name: str) -> bool:
+    """True when a file of this name holds secrets (``SECRET_FILES``). ``.env.example`` does not."""
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in SECRET_FILES)
 
 
 def unsafe_work_tree(path: str | Path) -> str | None:
@@ -92,8 +108,7 @@ class ShadowRepo:
     def snapshot(self, ref: str | None = None, message: str = "contexer snapshot") -> str:
         """Record the current files; return the snapshot's commit id."""
         self._ensure()
-        self._freeze_ignored()
-        self._git("add", "--all", "--", ".")
+        self._stage()
         tree = self._git("write-tree").strip()
         commit = self._git("commit-tree", tree, "-m", message).strip()
         if ref:
@@ -103,8 +118,7 @@ class ShadowRepo:
     def tree(self) -> str:
         """The id of the current files as a tree: the same files give the same id. Records no snapshot."""
         self._ensure()
-        self._freeze_ignored()
-        self._git("add", "--all", "--", ".")
+        self._stage()
         return self._git("write-tree").strip()
 
     def restore(self, commit: str) -> None:
@@ -112,8 +126,7 @@ class ShadowRepo:
         self._ensure()
         # Index the current state first so files created since the snapshot
         # are known to git and get removed by the reset.
-        self._freeze_ignored()
-        self._git("add", "--all", "--", ".")
+        self._stage()
         self._git("read-tree", "-u", "--reset", commit)
 
     def resolve(self, ref: str) -> str | None:
@@ -217,6 +230,7 @@ class ShadowRepo:
         info = self.git_dir / "info"
         frozen_file = info / _FROZEN_FILE
         known = frozenset(frozen_file.read_text(encoding="utf-8").splitlines()) if frozen_file.is_file() else frozenset()
+        self._refresh_excludes(known)
         listed = self._git("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
         now = {_as_pattern(path) for path in listed.split("\0") if path}
         if now <= known or len(known) >= _MAX_FROZEN:
@@ -224,6 +238,30 @@ class ShadowRepo:
         frozen = sorted(known | now)[:_MAX_FROZEN]
         frozen_file.write_text("\n".join(frozen) + "\n", encoding="utf-8")
         (info / "exclude").write_text("\n".join([*DEFAULT_EXCLUDES, *frozen]) + "\n", encoding="utf-8")
+
+    def _stage(self) -> None:
+        """Put the files as they are now into the index, except what is left out."""
+        self._freeze_ignored()
+        self._git("add", "--all", "--", ".")
+
+    def _refresh_excludes(self, known: frozenset[str]) -> None:
+        """Give a snapshot repository that an earlier version made the list of today (``DEFAULT_EXCLUDES``).
+
+        The list is written when the repository is made, and the project a leak was found in already had one.
+        What an earlier run recorded in a folder that is now left out is forgotten, not deleted: the files
+        stay on disk, and no later diff or revert sees them.
+        """
+        exclude = self.git_dir / "info" / "exclude"
+        try:
+            lines = exclude.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            lines = []
+        if lines[: len(DEFAULT_EXCLUDES)] == list(DEFAULT_EXCLUDES):
+            return
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        exclude.write_text("\n".join([*DEFAULT_EXCLUDES, *sorted(known)]) + "\n", encoding="utf-8")
+        inside = [f":(glob)**/{folder}/**" for folder in TOOL_LEFTOVERS]
+        self._git("rm", "--cached", "-r", "--force", "--quiet", "--ignore-unmatch", "--", *inside)
 
     def _git(self, *args: str) -> str:
         env = dict(os.environ)

@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from contexer.checkpoint.shadow import TOOL_LEFTOVERS
 from contexer.contract import Contract
 from contexer.contract.store import AUTOMATIC_APPROVAL, CONTEXER_DIR, CONTRACTS_DIR
 from contexer.crew.reviewer import holds_pull_request, prescan
@@ -149,6 +150,14 @@ def hand_off(
             f"{config_file} is not in git, so a teammate or the CI gate replays these checks without the way this "
             "project starts and signs in to its app: commit it (test credentials stay in .env or in CI secrets). "
         )
+    left = left_by_tools(plan.project)
+    if left:
+        # Seen on a real project: a browser tool of the coding agent left dumps of signed-in pages, and they were pushed.
+        note += (
+            f"Not committed: {', '.join(left[:3])}{f' and {len(left) - 3} more' if len(left) > 3 else ''} (what a tool wrote "
+            "there, which can show what a signed-in page showed; Contexer leaves such folders out). Delete them, or add them "
+            "to .gitignore. "
+        )
 
     branch = _free_branch(plan, f"contexer/{contract.id}")
     _git_or_fail(plan.root, *quiet, "switch", "--quiet", "-c", branch)
@@ -232,6 +241,23 @@ def hand_off(
     finally:
         client.close()
     return Handoff(branch, commit, True, str(pull.get("html_url") or compare), True, bool(pull.get("draft", not succeeded)), note)
+
+
+def left_by_tools(project: Path) -> list[str]:
+    """The folders in ``project`` that hold what a coding agent's tools wrote (``TOOL_LEFTOVERS``) and git would take.
+
+    A run never records those folders, so a hand-over never commits them; this is how a person hears they are
+    there. A folder the project's own ``.gitignore`` covers is not named: the next `git add` leaves it out too.
+    """
+    inside = [f":(glob)**/{folder}/**" for folder in TOOL_LEFTOVERS]
+    listed = _git(project, "ls-files", "--others", "--exclude-standard", "-z", "--", *inside, timeout=60)
+    found: set[str] = set()
+    for path in (listed or "").split("\0"):
+        parts = path.split("/")
+        at = next((i for i, part in enumerate(parts[:-1]) if part in TOOL_LEFTOVERS), None)
+        if at is not None:
+            found.add("/".join(parts[: at + 1]) + "/")
+    return sorted(found)
 
 
 def _unchanged_or_fail(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> dict[str, str]:
