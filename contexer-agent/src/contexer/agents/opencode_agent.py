@@ -12,6 +12,7 @@ import asyncio
 import json
 import os
 import shutil
+import socket
 import time
 from pathlib import Path
 
@@ -52,6 +53,10 @@ class OpenCodeAgent(CodingAgentAdapter):
         # Never None here: OpenCode is always sent a model, the one given or the configured one.
         self.model = f"{provider}/{model_id}"
         self.base_url = (base_url or config.opencode_server_url).rstrip("/")
+        # Nobody named a server, so the run has its own, on a port of its own (REL-12). The default
+        # port was shared: a second run borrowed the first run's server, which had been started in
+        # another project, and lost it when the first run ended.
+        self._own_server = start_server and base_url is None and not os.environ.get("OPENCODE_SERVER_URL", "").strip()
         self.start_server = start_server
         self._server: ProcessTree | None = None
         self._adapter: OpenCodeAdapter | None = None
@@ -133,7 +138,9 @@ class OpenCodeAgent(CodingAgentAdapter):
     def _ensure_server(self, workdir: Path) -> OpenCodeAdapter:
         if self._adapter is not None and (self._server is None or self._server.poll() is None):
             return self._adapter
-        if not _healthy(self.base_url):
+        if self._own_server:
+            self.base_url = f"http://127.0.0.1:{_free_port()}"
+        if self._own_server or not _healthy(self.base_url):
             if not self.start_server:
                 raise RuntimeError(f"no OpenCode server at {self.base_url}")
             exe = shutil.which("opencode")
@@ -231,6 +238,13 @@ class _ToolWatch:
         except (ValueError, OSError):
             pass
         return f"{tool} {target[:100]}".strip()
+
+
+def _free_port() -> int:
+    """A port nothing listens on now. Another program can take it before the server does; the start then fails and says so."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
 
 
 def _healthy(base_url: str) -> bool:
