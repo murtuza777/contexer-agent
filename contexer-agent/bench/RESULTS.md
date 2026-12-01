@@ -243,6 +243,27 @@ Challenger stays as a filter for other mistakes. On `todo` it cost nothing:
 alarms, every app started. The stub reports nothing; this is the floor.
 [tester-results/stub.md](tester-results/stub.md).
 
+## Repair suite (measures the loop around a coding agent)
+
+### OpenCode on Azure `DeepSeek-V4.1-Flash-1017`, 2026-12-01 and 02
+
+One seeded bug at a time: 46 of 46 fixed, every one on the first coding turn, as `gpt-5.4` did
+([DeepSeek](repair-results/opencode-azure-deepseek-v4.1-flash.md),
+[gpt-5.4](repair-results/opencode-azure-gpt-5.4.md)). That cannot tell the arms apart.
+
+Up to 6 bugs in an app at once (`--stack 6`, 16 cases, 3 repeats):
+
+| Arm | Fixed | 95% interval |
+| --- | --- | --- |
+| `goal`: one turn told the goal, no checks, no Contexer | 42 of 48 | 75% to 94% |
+| `rules`: the checks in the instruction, repair rounds by rules | 48 of 48 | 93% to 100% |
+
+Difference 12 points, 95% interval +3 to +25, with repeats of a case counted as independent
+(they are not: one case gave 3 of the 6 misses). One repair round was needed in the 48 `rules`
+cases. Contexer's agents on top of the rules fixed the same 16 of 16 in one run and took 2.5
+times as long. The page with all arms, repair-only and what this does not show:
+[stacked results](repair-results/opencode-azure-deepseek-v4.1-flash-stacked.md).
+
 ## What the prompt cache saves (measures the cost of an agent's input)
 
 ### Azure AI Foundry `gpt-5.4`, 2026-11-30

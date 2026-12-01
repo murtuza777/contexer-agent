@@ -28,3 +28,6 @@ Not fixed: none.
   model.** All four would score 46 of 46 and tell nothing apart. It needs a model weak enough to
   miss some on the first turn, or harder tasks than this suite has. `EVAL-2` stays open for that.
 - One run, no repeats.
+
+Later, with several bugs in an app at once, the arms were run on this model:
+[the stacked results](opencode-azure-deepseek-v4.1-flash-stacked.md).

@@ -28,7 +28,7 @@ Not listed: what was fixed on 2026-11-24 ([audit.md](audit.md) §4).
 | F | INT-1, INT-2, BRIEF-1, BRIEF-2, CTX-5, DX-1, DX-2, DX-3, DX-4, DX-5, DOC-1 |
 | G | AGT-1, AGT-2, AGT-3, AGT-4 |
 | H | REL-9, REL-10, REL-11, DOC-2, CLN-1 |
-| I | COST-5, COST-6, COST-7, COST-8, CTX-6, MOD-6, MOD-7, MOD-8, EVAL-4 ([cost.md](cost.md)) |
+| I | COST-5, COST-6, COST-7, COST-8, CTX-6, MOD-6, MOD-7, MOD-8, EVAL-4, EVAL-5, REL-12 ([cost.md](cost.md)) |
 
 Critical path: SEC-1 → SEC-2 → SEC-4 → REL-1 → REL-3 → REL-5 → INT-1 →
 INT-2 → DX-1 → DX-3 → DOC-1 → REL-11. BRIEF-1 runs beside INT-1.
@@ -619,6 +619,22 @@ INT-2 → DX-1 → DX-3 → DOC-1 → REL-11. BRIEF-1 runs beside INT-1.
   this suite has; `[agents.*]` per-agent models are not applied in the
   suite; OpenCode reports no tokens or cost for the coding agent; OpenCode's
   free models did not answer from the command line in two tries.
+- **First comparison, 2026-12-02** (`EVAL-5` made it possible). OpenCode on
+  Azure `DeepSeek-V4.1-Flash-1017`, `--stack 6` (16 cases), three repeats:
+  told only the goal, 42 of 48 fixed; with the checks in the instruction
+  and repair rounds by rules, 48 of 48 (difference 12 points, 95% interval
+  +3 to +25). One run each of all arms: `goal` 13, `alone` 15, `rules` 16,
+  `agents` 16 of 16, `agents` taking 2.5 times as long as `rules`.
+  Repair-only on a sample of 10 with Contexer's agents on DeepSeek: 10 of
+  10, each after one repair
+  ([results](../../bench/repair-results/opencode-azure-deepseek-v4.1-flash-stacked.md)).
+  What it says for the positioning: on this model the approved checks in
+  the instruction are what help; the repair round was needed once in 64
+  cases; Triage and the Diagnoser showed no gain over the rules. Still
+  open against the Accept line: one cheap model, not two; three repeats,
+  not five, and only for two arms; no cost per fix (OpenCode reports no
+  tokens); the tasks are still small apps with seeded bugs, where the
+  loop is rarely needed, so what it adds on real work is not measured.
 
 ### EVAL-3 Repeats and intervals
 - **Type.** Evaluation. **Priority.** P1. **Effort.** S.
@@ -1551,6 +1567,42 @@ with the code, not from the audit.
   unlike reports are found out after the run, not before; the tester's cost
   leaves out the Challenger's; a repair cost of exactly 0 reads as not
   reported; time is not compared; not run against a live model.
+
+### EVAL-5 Several seeded bugs at once
+- **Type.** Evaluation. **Priority.** P1. **Effort.** S. **Depends on.**
+  EVAL-2.
+- **Problem.** One seeded bug is a job a capable cheap model does in one
+  turn (46 of 46 on DeepSeek V4.1 Flash), so the arms cannot be told
+  apart, and `alone` is not a model without Contexer: its instruction
+  carries the approved checks.
+- **Do.** `--stack N` on the repair suite: up to N of an app's bugs in the
+  app at once. `--arm goal`: one turn told only the goal in words.
+- **Files.** `bench/stack.py`, `bench/repair.py`, `cli/bench_cli.py`.
+- **Accept.** Every bug is in exactly one case; a half-fixed case is not
+  fixed; a stacked report is not compared with a plain one; the goal arm's
+  prompt holds no check.
+- **Built 2026-12-01.** Bugs are whole-file overlays; each is read as line
+  changes against the good file and merged with others whose changes do
+  not touch or adjoin, in name order, into the first stack with room. The
+  fixtures give 18 cases at `--stack 3` and 16 at `--stack 6`. Tests:
+  `tests/test_bench_stack.py`, `tests/test_bench_arms.py`. Run live on
+  DeepSeek (see `EVAL-2`). Open: stacks are packed in name order, not
+  chosen to interact, so most stacked bugs are still independent small
+  fixes; two bugs that only break together are not made; the merging
+  tests were written with the code, not before it.
+
+### REL-12 Each run with OpenCode has its own server
+- **Type.** Reliability. **Priority.** P1. **Effort.** S.
+- **Problem.** Seen live 2026-12-01: two bench runs at once both used
+  `127.0.0.1:4096`. The second borrowed the first run's server, started in
+  another project, and 6 of 28 cases ended "OpenCode server is not
+  reachable" when the first run stopped it.
+- **Built 2026-12-01.** With no server named, a run starts its own on a
+  free port and stops only that one (`agents/opencode_agent.py`).
+  `OPENCODE_SERVER_URL` or a URL given in code is used as it is and never
+  stopped. Tests: `tests/test_opencode_own_server.py`. Open: not yet tried
+  with two live runs at once; another program can take the free port
+  between the probe and the start, and the start then fails and says so.
 
 ### COST-8 The Intent result is reused when nothing changed
 - **Type.** Cost. **Priority.** P3. **Effort.** S. **Depends on.** COST-7.
