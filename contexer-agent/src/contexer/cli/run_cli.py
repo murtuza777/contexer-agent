@@ -197,6 +197,8 @@ def run(
                 "set that right and run again, or run without --pr: the result then stays in the project folder.",
                 code=3,
             )
+        for warning in handoff_plan.warnings:  # said now: the pull request is opened many minutes from here
+            term.note(console, "warn", escape(warning))
     load_project_env(project)  # model keys for the drafting model and the coding agent
     try:
         config = load_project_config(project)

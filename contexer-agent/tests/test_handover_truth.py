@@ -11,20 +11,25 @@ No browser and no model: outcomes are built by hand, git is real, the remote is 
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
+from contexer.cli import app as cli
+from contexer.cli import run_cli
 from contexer.cli.issue_cli import _result_headline
 from contexer.contract.models import Contract
 from contexer.controller import RunOutcome
 from contexer.evidence.report import render_report
 from contexer.gate.models import AgentRunSummary, ContractOutcome, GateDecision, RunResult
-from contexer.github.handoff import _commit_message, hand_off, plan_handoff, pull_request_body
+from contexer.github.handoff import HandoffError, _commit_message, hand_off, plan_handoff, pull_request_body
 from contexer.github.status import status_description
+from tests.loop_helpers import CONTRACT_ID, GOOD_JS, copy_todo
 from tests.test_handoff import FakeGitHub
 
 STALE = ["signin/form-shows", "signin/wrong-password", "signin/forgot-link"]
@@ -155,3 +160,116 @@ def test_the_report_does_not_say_every_check_beside_checks_that_were_failing() -
     stale = report(GateDecision(outcome="pass", verified=6, stale=STALE))
     assert "Every check proven" not in stale and "6 of 9 checks proven" in stale
     assert "Every check proven" in report(GateDecision(outcome="pass", verified=6))
+
+
+# -- 2. the base branch is looked for on the remote before anything is spent --------------------------
+
+
+def test_a_base_that_is_only_on_this_machine_is_refused_with_the_command_that_pushes_it(checkout: Path) -> None:
+    git(checkout, "switch", "--quiet", "-c", "feature/sign-in")
+    with pytest.raises(HandoffError) as refused:
+        plan_handoff(checkout)
+    said = str(refused.value)
+    assert "feature/sign-in" in said and "origin" in said
+    assert "`git push -u origin feature/sign-in`" in said
+
+    git(checkout, "push", "--quiet", "-u", "origin", "feature/sign-in")
+    plan = plan_handoff(checkout)  # as before
+    assert (plan.base, plan.remote, plan.repo) == ("feature/sign-in", "origin", "acme/todo")
+    assert plan.warnings == []
+
+
+def test_a_branch_whose_name_only_ends_like_the_base_is_not_taken_for_it(checkout: Path) -> None:
+    git(checkout, "switch", "--quiet", "-c", "team/next")
+    git(checkout, "push", "--quiet", "origin", "team/next")
+    git(checkout, "switch", "--quiet", "-c", "next")
+    with pytest.raises(HandoffError, match="git push -u origin next"):
+        plan_handoff(checkout)
+
+
+def test_commits_on_the_base_that_were_not_pushed_are_said_and_do_not_stop_the_run(checkout: Path) -> None:
+    (checkout / "app.js").write_text("let count = 5;\n", encoding="utf-8")
+    git(checkout, "commit", "--quiet", "-am", "local work")
+    plan = plan_handoff(checkout)
+    assert len(plan.warnings) == 1
+    assert "1 commit" in plan.warnings[0] and "`git push origin main`" in plan.warnings[0]
+
+
+def test_a_base_that_is_behind_the_remote_plans_without_a_word(checkout: Path, tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "--quiet", "--branch", "main", str(tmp_path / "remote.git"), str(other))
+    for key, value in (("user.name", "Dev"), ("user.email", "dev@example.com")):
+        git(other, "config", key, value)
+    (other / "more.js").write_text("// a teammate's work\n", encoding="utf-8")
+    git(other, "add", "-A")
+    git(other, "commit", "--quiet", "-m", "more")
+    git(other, "push", "--quiet", "origin", "main")
+    plan = plan_handoff(checkout)  # this checkout has not fetched it
+    assert plan.base == "main" and plan.warnings == []
+
+
+def test_a_remote_that_cannot_be_reached_does_not_stop_the_run_and_is_said(checkout: Path, tmp_path: Path) -> None:
+    git(checkout, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    plan = plan_handoff(checkout)  # as a run without a network: the push is where it would fail, as before
+    assert plan.base == "main" and plan.remote == "origin"
+    assert len(plan.warnings) == 1 and "origin" in plan.warnings[0] and "main" in plan.warnings[0]
+
+
+def test_a_checkout_with_no_remote_plans_as_before(checkout: Path) -> None:
+    git(checkout, "remote", "remove", "origin")
+    plan = plan_handoff(checkout)
+    assert plan.remote is None and plan.warnings == []
+
+
+@pytest.fixture
+def local_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The todo app committed on a branch its remote does not have."""
+    monkeypatch.delenv("CONTEXER_ENGINE", raising=False)
+    project = copy_todo(tmp_path)
+    remote = tmp_path / "remote.git"
+    git(tmp_path, "init", "--quiet", "--bare", str(remote))
+    git(project, "init", "--quiet", "-b", "main")
+    for key, value in (("user.name", "Dev"), ("user.email", "dev@example.com"), ("core.autocrlf", "false")):
+        git(project, "config", key, value)
+    git(project, "add", "-A", "--", ".", ":!.env")
+    git(project, "commit", "--quiet", "-m", "todo app")
+    git(project, "remote", "add", "origin", str(remote))
+    git(project, "push", "--quiet", "-u", "origin", "main")
+    git(project, "switch", "--quiet", "-c", "local-only")
+    return project
+
+
+@pytest.mark.parametrize("args", [["--contract", CONTRACT_ID, "--pr"], ["--issue", "7"]])
+def test_the_run_command_refuses_before_any_model_or_agent_is_called(
+    local_only: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> None:
+    called: list[str] = []
+
+    def never(name: str) -> Any:
+        def record(*_a: Any, **_k: Any) -> None:
+            called.append(name)
+
+        return record
+
+    for name in ("compiler_llm", "crew_model", "create_agent", "issue_goal"):
+        monkeypatch.setattr(run_cli, name, never(name))
+    turns = tmp_path / "turns.json"
+    turns.write_text(json.dumps([{"app.js": GOOD_JS}]), encoding="utf-8")
+    result = CliRunner().invoke(cli, ["run", "--dir", str(local_only), "--agent", "scripted", "--model", str(turns), *args])
+    out = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", result.output).split())
+    assert result.exit_code == 3, result.output
+    assert "Cannot open a pull request" in out and "git push -u origin local-only" in out
+    assert called == []  # no model, no coding agent, no call to GitHub
+    assert not (local_only / ".contexer" / "runs").exists()
+
+
+def test_the_run_command_says_what_the_plan_warns_of_before_it_starts(local_only: Path) -> None:
+    git(local_only, "push", "--quiet", "-u", "origin", "local-only")
+    (local_only / "notes.md").write_text("not pushed\n", encoding="utf-8")
+    git(local_only, "add", "notes.md")
+    git(local_only, "commit", "--quiet", "-m", "local work")
+    # A contract that does not exist ends the command right after the plan, with nothing run.
+    result = CliRunner().invoke(cli, ["run", "--dir", str(local_only), "--agent", "scripted", "--contract", "no-such-contract", "--pr"])
+    out = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", result.output).split())
+    assert result.exit_code == 2, result.output
+    assert "local-only has 1 commit that origin does not have" in out and "git push origin local-only" in out

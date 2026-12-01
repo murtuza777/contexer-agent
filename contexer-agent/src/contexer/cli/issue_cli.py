@@ -232,6 +232,8 @@ def build(
                     "Read the current draft, then reply `/contexer approve` again."
                 )
             plan = plan_handoff(project)
+            for warning in plan.warnings:
+                console.print(f"[yellow]{escape(warning)}[/]")
             chosen_agent, chosen_model = choose_agent(config.agent, agent_name, model)
             agent = create_agent(chosen_agent, chosen_model)
             # Before anything is spent, as `contexer run` does: [agents.<name>] names a model per agent.

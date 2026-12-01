@@ -1639,6 +1639,14 @@ requests Contexer opens in Actions start other workflows), `GITHUB_TOKEN`,
 `plan_handoff(project)`, before anything is spent: a git repository with a
 commit, on a branch (not detached), with no uncommitted changes to tracked
 files; the remote (`origin`, else the first) and its GitHub repository.
+The remote is asked once, with `git ls-remote`, whether it has the base
+branch (the branch checked out). If it answers and does not, the run is
+refused with the command that puts it there (`git push -u <remote>
+<base>`): a pull request cannot target a branch only one machine has. A
+remote that does not answer (no network, no access) stops nothing and is
+said as a warning (`HandoffPlan.warnings`), and so are commits on the base
+that the remote does not have, which the pull request would show beside
+the run's own commit. A base that is behind the remote is not mentioned.
 
 `hand_off(plan, outcome, contract, issue)` after the run, unless it was
 tampered or cancelled, and only when files changed:
