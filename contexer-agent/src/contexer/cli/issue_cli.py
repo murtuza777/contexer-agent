@@ -648,7 +648,9 @@ def _result_headline(outcome: RunOutcome, handoff: Handoff | None, error: str | 
     elif error:
         link = f"No pull request: {error}"
     if outcome.terminal == "succeeded" and decision is not None:
-        headline = f"✅ Done: all {decision.verified} checks proven in a real browser"
+        # "all" only when nothing stands beside the proven checks (the headline is made one plain line where it is posted).
+        beside = decision.not_proven(names=3)
+        headline = f"✅ Done: {decision.proven_count()} proven in a real browser" + (f"; {beside}" if beside else "")
     elif outcome.terminal == "cancelled":
         headline = "⏹️ Stopped before the run ended"
     else:

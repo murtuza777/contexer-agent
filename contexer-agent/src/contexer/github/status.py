@@ -96,13 +96,19 @@ def post_status(
 
 def status_description(decision: GateDecision) -> str:
     """At most 140 characters, as GitHub requires."""
+    # "All" only when every check was proven: a judged check, or one that was failing before a run, is not.
+    every = decision.verified == decision.total
     head = {
-        "pass": "All checks proven in a browser",
+        "pass": "All checks proven in a browser" if every else f"{decision.proven_count()} proven in a browser",
         "fail": "Behaviour refuted in a browser",
         "needs_action": "Needs action before merge",
         "error": "Could not verify",
     }[decision.outcome]
     counts = f"{decision.verified} verified, {decision.refuted} refuted, {decision.unverified} unverified"
+    if decision.outcome == "pass" and decision.advisory:
+        counts += f", {decision.advisory} advisory"
+    if decision.outcome == "pass" and decision.stale:
+        counts += f", {len(decision.stale)} already failing before"
     text = f"{head}: {counts}"
     if decision.outcome in ("needs_action", "error") and decision.reasons:
         text = f"{head}: {decision.reasons[0]}"

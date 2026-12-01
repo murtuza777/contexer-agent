@@ -265,6 +265,10 @@ def _agent_run_section(result: RunResult) -> str:
     if run is None:
         return ""
     label, cls = _TERMINAL_LABELS.get(run.terminal, (run.terminal, "muted"))
+    d = result.decision
+    if run.terminal == "succeeded" and d.verified != d.total:
+        # "Every" only when every check was proven: one that was failing before the run, or was judged, is not.
+        label = f"{d.proven_count()} proven"
     rows: list[str] = []
     for a in run.attempts:
         best = " <span class='pill pill-ok'>kept</span>" if a.n == run.best_attempt else ""

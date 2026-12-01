@@ -511,6 +511,13 @@ def pull_request_body(
                 "",
                 f"⚠️ {_md(decision.stale_line())} See \"Already failing before this change\" below.",
             ]
+        elif decision.verified != decision.total:
+            # Never "all" here either: a check that a model judged counts for nothing, and it is not proven.
+            lines += [
+                f"✅ **{decision.proven_count()} proven in a real browser.**",
+                "",
+                f"⚠️ {_md(decision.not_proven())}.",
+            ]
         else:
             lines.append(f"✅ **All {decision.verified} checks proven in a real browser.**")
         if holds_pull_request(outcome.review):
@@ -713,7 +720,10 @@ def _commit_message(outcome: RunOutcome, contract: Contract) -> str:
     subject = _title(outcome, contract, 72)
     decision = outcome.final.decision if outcome.final is not None else None
     if outcome.terminal == "succeeded" and decision is not None:
-        proof = f"Contexer proved all {decision.verified} checks in Chromium"
+        # "all" only when nothing stands beside the proven checks. Still one line, and plain: the id of a
+        # check that was failing before is whatever its contract calls it, a trailer or "closes #12" included.
+        beside = decision.not_proven()
+        proof = _plain(f"Contexer proved {decision.proven_count()} in Chromium" + (f"; {beside}" if beside else ""))
     else:
         # One line: a reason of several could add a trailer to the commit, or a line that closes an issue.
         proof = f"Contexer: not done yet — {_plain(' '.join(outcome.reason.split()))}"

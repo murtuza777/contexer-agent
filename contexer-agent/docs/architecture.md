@@ -1650,7 +1650,13 @@ tampered or cancelled, and only when files changed:
    project's `.gitignore` ignores it. Monorepo projects use paths from the
    repository root. The user's other untracked files stay out.
 3. Commit with the goal as subject (cut at a word boundary, 72 characters) and
-   the proof in the body; a fallback identity `Contexer
+   the proof in the body, as one line. It says "all N checks" only when every
+   check was proven; otherwise the count out of the total and what stands
+   beside it ("6 of 9 checks ...; 3 earlier checks were already failing
+   before this change and are not proven: ..."), from
+   `GateDecision.proven_count` and `not_proven`, which the pull request, the
+   issue comment, the commit status and the report use too. A fallback
+   identity `Contexer
    <contexer@users.noreply.github.com>` only when git has none. A failing
    pre-commit hook leaves the changes staged and says so.
 4. Push with `--set-upstream` (`GIT_TERMINAL_PROMPT=0`); in Actions the token
