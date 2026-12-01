@@ -6,6 +6,17 @@ Milestone I, spending less on models: [the plan](docs/production/cost.md).
 
 ### Added
 
+- **OpenCode is held to the approved checks, from inside OpenCode.** `contexer init --agent opencode`
+  registers the MCP server in `opencode.json` and installs a small plugin
+  (`.opencode/plugins/contexer.js`). When a session goes idle the plugin replays the approved checks; if
+  one fails, it sends what the browser saw into that same session as the next prompt, so the agent
+  repairs in the chat you are in. After three tries it says the work is not proven. A config file with
+  comments is never rewritten: the block to add is printed. Tried live on OpenCode 1.4.3 with a DeepSeek
+  model, once with the MCP server and once with the plugin alone (`INT-3`).
+- **`contexer bench --suite repair --arm alone|rules|agents|ladder`** measures a coding model alone and
+  with each part of Contexer's loop, all scored by the same replayed contract. `--compare` given twice
+  compares two reports without running anything, naming each report's arm and models. No comparison of
+  arms has been published yet: the one cheap model tried fixes every seeded bug in one turn (`EVAL-2`).
 - **A stronger coding model only for what the first could not fix.** `[agent] escalate_model` names a
   second model for the coding agent, and `escalate_after` says how many repair rounds in a row may fail
   to raise the best score before the run switches to it. Unset, it is 2, or one less than the repair
