@@ -27,12 +27,17 @@ own :class:`RunSettings`, all scored the same way (the contract replayed by code
   and tokens, never "fixed").
 * ``ladder``: ``agents`` and a second coding model the run switches to, by the product's rule.
 
+Stacks (EVAL-5). ``stack`` lays up to that many of an app's bugs on the good app at once
+(:mod:`contexer.bench.stack`): a harder job from the same fixtures, for a model that fixes one bug in
+one turn. A case is then named ``a+b+c`` and is fixed only when every check passes.
+
 With no arm the run is the one this suite has always made (no brief, the review on, Contexer's agents on
 whatever model is configured, or the rules), and so is its report.
 """
 
 from __future__ import annotations
 
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -44,6 +49,7 @@ from pydantic import BaseModel, Field
 from contexer.agents.base import AgentTurn, CodingAgentAdapter
 from contexer.bench.runner import FixtureApp, Variant, Workspace, discover
 from contexer.bench.sample import sample_line, spread
+from contexer.bench.stack import size_of, stacks
 from contexer.bench.stats import Rate, Spend, cached, sentence
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import Budget
@@ -100,6 +106,8 @@ ARMS = ("alone", "rules", "agents", "ladder")
 _ARM_FIELDS = {"arm", "arm_settings", "coding_model", "escalate_model"}
 _ARM_RUN_FIELDS = {"escalated_at"}
 _ARM_SCORE_FIELDS = {"switched", "switched_fixed"}
+# What a stacked report has (EVAL-5), left out of every other report's JSON for the same reason.
+_STACK_FIELDS = {"stack"}
 
 
 class RepairReport(BaseModel):
@@ -116,6 +124,8 @@ class RepairReport(BaseModel):
     rounds: int = 2
     # Runs of each bug. The score counts runs.
     repeats: int = 1
+    # Set when ``--stack N`` ran up to N of an app's bugs at once; ``cases`` then names every case run.
+    stack: int | None = None
     # Set when ``--sample N`` ran a part of the suite: N, and the bugs (app/bug) in the order they ran.
     sample: int | None = None
     cases: list[str] = Field(default_factory=list)
@@ -158,10 +168,12 @@ class RepairReport(BaseModel):
 
     def to_json(self) -> str:
         """The report as ``--out`` writes it. Without an arm, exactly the fields the suite always wrote."""
-        if self.arm:
-            return self.model_dump_json(indent=2)
-        exclude: Any = {**dict.fromkeys(_ARM_FIELDS, True), "score": _ARM_SCORE_FIELDS, "runs": {"__all__": _ARM_RUN_FIELDS}}
-        return self.model_dump_json(indent=2, exclude=exclude)
+        exclude: Any = {}
+        if not self.arm:
+            exclude = {**dict.fromkeys(_ARM_FIELDS, True), "score": _ARM_SCORE_FIELDS, "runs": {"__all__": _ARM_RUN_FIELDS}}
+        if self.stack is None:
+            exclude.update(dict.fromkeys(_STACK_FIELDS, True))
+        return self.model_dump_json(indent=2, exclude=exclude or None)
 
 
 async def run_repair_bench(
@@ -182,6 +194,7 @@ async def run_repair_bench(
     arm: str | None = None,
     make_escalation: Callable[[], CodingAgentAdapter] | None = None,
     escalate_after: int = 2,
+    stack: int | None = None,
 ) -> RepairReport:
     """Run every chosen bug, ``repeats`` times over. ``make_agent`` is called once per run, for a clean session.
 
@@ -191,9 +204,14 @@ async def run_repair_bench(
     ``arm`` is one of :data:`ARMS` (see the module's docstring); None is the suite's default run.
     ``make_escalation`` makes the same coding agent on the second model, once per run (the ladder arm), and
     ``escalate_after`` is the product's count (``run_resources.escalate_after_for``), worked out by the caller.
+
+    ``stack`` runs up to that many of an app's bugs at once (see the module's docstring). ``bugs`` names
+    single bugs and is applied before they are stacked; ``limit`` and ``sample`` count stacked cases.
     """
     if sample is not None and limit is not None:
         raise ValueError("--sample and --limit both cut the suite down: use --sample (spread over the apps) or --limit (the first bugs)")
+    if stack is not None and stack < 2:
+        raise ValueError("a stack is at least 2 bugs at once: --stack 2 or more")
     settings = arm_settings(arm, rounds, repair_only, escalate_after)
     _check_arm(arm, repair_only, model, make_escalation)
     apps = discover(Path(fixtures_root), only)
@@ -204,6 +222,13 @@ async def run_repair_bench(
         if missing:
             raise ValueError(f"no bug named '{missing[0]}' in {fixtures_root} (bugs are named app/bug)")
         chosen = [(app, bug) for app, bug in chosen if f"{app.name}/{bug.name}" in bugs]
+    stacked = tempfile.TemporaryDirectory(prefix="contexer-bench-stacks-", ignore_cleanup_errors=True)
+    if stack is not None:
+        chosen = [
+            (app, case)
+            for app in apps
+            for case in stacks(app, [bug for other, bug in chosen if other is app], stack, Path(stacked.name))
+        ]
     if limit is not None:
         chosen = chosen[:limit]
 
@@ -221,7 +246,10 @@ async def run_repair_bench(
             report.arm_settings["escalate_after"] = settings.escalate_after
     if sample is not None and sample < len(chosen):
         chosen = sampled(chosen, sample)
-        report.sample, report.cases = sample, [f"{app.name}/{bug.name}" for app, bug in chosen]
+        report.sample = sample
+    if stack is not None or report.sample is not None:
+        report.stack = stack
+        report.cases = [f"{app.name}/{bug.name}" for app, bug in chosen]
     workspaces: dict[str, Workspace] = {}
     try:
         # One whole pass after another, so what changes over the hours of a run touches every bug alike.
@@ -235,6 +263,7 @@ async def run_repair_bench(
     finally:
         for workspace in workspaces.values():
             workspace.close()
+        stacked.cleanup()
     report.score = _score(report.runs, repair_only)
     report.duration_seconds = time.monotonic() - started
     return report
@@ -376,6 +405,17 @@ def switch_line(score: RepairScore) -> str:
     return f"Switched to the second model in {score.switched} of {score.bugs} run(s); {score.switched_fixed} of those ended fixed."
 
 
+def stack_line(report: RepairReport) -> str:
+    """What a stacked run was: how many cases, how many seeded bugs in them, and the largest case."""
+    sizes = [size_of(run.bug) for run in report.runs if run.repeat == 0]
+    return (
+        f"Stacked (`--stack {report.stack}`): each case is up to {report.stack} of an app's seeded bugs laid on the good "
+        f"app at once, and is fixed only when every check passes. {len(sizes)} case(s) hold {sum(sizes)} seeded bugs "
+        f"({sum(size > 1 for size in sizes)} of them more than one). \"Bugs\" in the table counts cases. Compare it only "
+        "with a run of the same stacks."
+    )
+
+
 def results_markdown(report: RepairReport) -> str:
     """The report as a table, and the bugs that were not fixed."""
     lines = [
@@ -403,6 +443,8 @@ def results_markdown(report: RepairReport) -> str:
     ]
     if report.arm == "ladder":
         lines += ["", switch_line(s)]
+    if report.stack is not None:
+        lines += ["", stack_line(report)]
     lines += sample_line(report.sample, report.cases)
     if report.repeats > 1:
         lines += ["", f"Each bug ran {report.repeats} times; the table counts runs."]
