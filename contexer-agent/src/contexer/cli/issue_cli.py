@@ -232,6 +232,8 @@ def build(
                     "Read the current draft, then reply `/contexer approve` again."
                 )
             plan = plan_handoff(project)
+            for warning in plan.warnings:
+                console.print(f"[yellow]{escape(warning)}[/]")
             chosen_agent, chosen_model = choose_agent(config.agent, agent_name, model)
             agent = create_agent(chosen_agent, chosen_model)
             # Before anything is spent, as `contexer run` does: [agents.<name>] names a model per agent.
@@ -648,7 +650,9 @@ def _result_headline(outcome: RunOutcome, handoff: Handoff | None, error: str | 
     elif error:
         link = f"No pull request: {error}"
     if outcome.terminal == "succeeded" and decision is not None:
-        headline = f"✅ Done: all {decision.verified} checks proven in a real browser"
+        # "all" only when nothing stands beside the proven checks (the headline is made one plain line where it is posted).
+        beside = decision.not_proven(names=3)
+        headline = f"✅ Done: {decision.proven_count()} proven in a real browser" + (f"; {beside}" if beside else "")
     elif outcome.terminal == "cancelled":
         headline = "⏹️ Stopped before the run ended"
     else:

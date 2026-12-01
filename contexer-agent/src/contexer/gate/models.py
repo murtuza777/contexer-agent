@@ -62,6 +62,44 @@ class GateDecision(BaseModel):
             counts += f", {len(self.stale)} already failing before"
         return f"{label}: {counts}"
 
+    @property
+    def total(self) -> int:
+        """Every check the decision saw: proven, failed, undecided, advisory, and failing before the run."""
+        return self.verified + self.refuted + self.unverified + self.advisory + len(self.stale)
+
+    def proven_count(self) -> str:
+        """``all 6 checks`` only when every check was proven; otherwise the count out of the total, ``6 of 9 checks``.
+
+        Seen on a real project: a commit said "proved all 6 checks" while 9 were replayed and 3 earlier ones
+        were failing before the change. Every sentence that says how much was proven starts from here.
+        """
+        return f"all {self.verified} checks" if self.verified == self.total else f"{self.verified} of {self.total} checks"
+
+    def not_proven(self, names: int = 5) -> str:
+        """What stands beside the proven checks, as one clause with no full stop, or '' when nothing does.
+
+        At most ``names`` of the checks that were failing before are named, each on one line and cut to 80
+        characters: an id is whatever a contract calls its check, and this is written into one line of a
+        commit message and a heading.
+        """
+        parts: list[str] = []
+        if self.stale:
+            one = len(self.stale) == 1
+            named = ", ".join(" ".join(label.split())[:80] for label in self.stale[:names])
+            more = f" and {len(self.stale) - names} more" if len(self.stale) > names else ""
+            parts.append(
+                f"{len(self.stale)} earlier check{' was' if one else 's were'} already failing before this change "
+                f"and {'is' if one else 'are'} not proven: {named}{more}"
+            )
+        for count, what in (
+            (self.advisory, "judged by a model or a heuristic, not proven"),
+            (self.refuted, "seen to fail"),
+            (self.unverified, "not decided"),
+        ):
+            if count:
+                parts.append(f"{count} check{' was' if count == 1 else 's were'} {what}")
+        return "; ".join(parts)
+
     def stale_line(self) -> str:
         """One sentence for the checks that were failing before the run, or '' when there are none."""
         if not self.stale:

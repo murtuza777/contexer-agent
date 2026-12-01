@@ -1639,6 +1639,14 @@ requests Contexer opens in Actions start other workflows), `GITHUB_TOKEN`,
 `plan_handoff(project)`, before anything is spent: a git repository with a
 commit, on a branch (not detached), with no uncommitted changes to tracked
 files; the remote (`origin`, else the first) and its GitHub repository.
+The remote is asked once, with `git ls-remote`, whether it has the base
+branch (the branch checked out). If it answers and does not, the run is
+refused with the command that puts it there (`git push -u <remote>
+<base>`): a pull request cannot target a branch only one machine has. A
+remote that does not answer (no network, no access) stops nothing and is
+said as a warning (`HandoffPlan.warnings`), and so are commits on the base
+that the remote does not have, which the pull request would show beside
+the run's own commit. A base that is behind the remote is not mentioned.
 
 `hand_off(plan, outcome, contract, issue)` after the run, unless it was
 tampered or cancelled, and only when files changed:
@@ -1650,7 +1658,13 @@ tampered or cancelled, and only when files changed:
    project's `.gitignore` ignores it. Monorepo projects use paths from the
    repository root. The user's other untracked files stay out.
 3. Commit with the goal as subject (cut at a word boundary, 72 characters) and
-   the proof in the body; a fallback identity `Contexer
+   the proof in the body, as one line. It says "all N checks" only when every
+   check was proven; otherwise the count out of the total and what stands
+   beside it ("6 of 9 checks ...; 3 earlier checks were already failing
+   before this change and are not proven: ..."), from
+   `GateDecision.proven_count` and `not_proven`, which the pull request, the
+   issue comment, the commit status and the report use too. A fallback
+   identity `Contexer
    <contexer@users.noreply.github.com>` only when git has none. A failing
    pre-commit hook leaves the changes staged and says so.
 4. Push with `--set-upstream` (`GIT_TERMINAL_PROMPT=0`); in Actions the token

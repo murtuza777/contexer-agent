@@ -63,6 +63,7 @@ from contexer.gate.session import VerificationSession
 from contexer.graph.context import RunContext
 from contexer.graph.endings import _outcome
 from contexer.graph.facts import (
+    BASELINE_DIR,
     _attempts,
     _check_rows,
     _criteria,
@@ -74,6 +75,8 @@ from contexer.graph.facts import (
     _stale,
     _tried,
     _used,
+    already_failing_line,
+    baseline_checks,
     escalation_due,
 )
 from contexer.graph.routing import settle
@@ -85,8 +88,6 @@ Node = Callable[[LoopState], Awaitable[dict[str, Any]]]
 _REVIEW_DIFF_CHARS = 200_000
 # A review may ask the coding agent for one more turn on work that passed, and no more.
 MAX_REVIEW_REPAIRS = 1
-# The folder in a run's folder with the replay of the earlier contracts before the first turn.
-BASELINE_DIR = "baseline"
 
 
 def make_nodes(ctx: RunContext) -> dict[str, Node]:
@@ -282,6 +283,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         )
         passed: list[str] = []
         failing: list[str] = []
+        warning = ""
         ran = False
         if _start_app(ctx, []) is None and ctx.app is not None:
             path = ctx.run.path / BASELINE_DIR
@@ -291,10 +293,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             result = await session.verify(ctx.app, ctx.others, judged_policy=ctx.settings.judged_policy)
             write_whole(path / "run-result.json", result.model_dump_json())  # what the baseline is read from, kept
             ran = bool(result.contracts)  # none when the page did not load or the sign-in failed
-            for outcome in result.contracts:
-                for r in outcome.verification.criteria_results if outcome.verification else []:
-                    if r.proven:
-                        (passed if r.verdict == "verified" else failing).append(f"{outcome.contract.id}/{r.criterion_id}")
+            passed, failing = baseline_checks(result)
+            warning = already_failing_line(result)  # which checks, and why: the reason is not left in the file
         if not ran:
             ctx.event(
                 "strategy",
@@ -302,13 +302,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "so nothing says which of them were already failing. Every earlier check that fails counts against this change.",
             )
         elif failing:
-            one = len(failing) == 1
-            ctx.event(
-                "strategy",
-                f"{len(failing)} earlier check{' was' if one else 's were'} already failing before this change: "
-                f"{', '.join(failing)}. {'It is' if one else 'They are'} not counted against it, and not proven.",
-                stale=len(failing),
-            )
+            ctx.event("strategy", warning, stale=len(failing))
         return {"baseline": {"ran": ran, "passed": passed, "failing": failing}, "elapsed": ctx.elapsed()}
 
     # -- coder_turn: the coding agent edits files --------------------------------------------

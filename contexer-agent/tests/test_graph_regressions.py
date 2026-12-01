@@ -184,6 +184,9 @@ async def test_a_check_that_was_already_failing_does_not_fail_the_run_and_is_sai
     saved = _saved(outcome)
     assert saved["baseline"] == {"ran": True, "passed": [DELETE], "failing": [COUNT]}
     assert len(run.said("already failing before this change")) >= 1
+    # REL-14: the warning says why it failed, from what the replay recorded, and does not leave that in the file.
+    warned = run.said("already failing before this change")[0]
+    assert COUNT in warned and "Why: expected" in warned
 
     # Attempt 1 broke everything. The stale check is not among what the coding agent, Triage or the
     # Diagnoser are given, and it does not move the score or the signatures; the regression comes first.

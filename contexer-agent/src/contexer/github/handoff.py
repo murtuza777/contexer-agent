@@ -72,6 +72,8 @@ class HandoffPlan:
     repo: str | None  # owner/name on GitHub
     # The repository's settings and hooks as they were before any agent ran (see ``_git_state``).
     git_state: dict[str, str] = field(default_factory=dict)
+    # What was seen while planning that does not stop the run and that the person should read before it starts.
+    warnings: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -89,7 +91,10 @@ class Handoff:
 
 
 def plan_handoff(project: str | Path) -> HandoffPlan:
-    """Check the checkout can take a branch and a pull request, before any agent runs."""
+    """Check the checkout can take a branch and a pull request, before any agent runs.
+
+    The one thing asked of the remote is whether it has the base branch (``_base_on_remote``).
+    """
     project = Path(project).resolve()
     top = _git(project, "rev-parse", "--show-toplevel")
     if top is None:
@@ -110,7 +115,50 @@ def plan_handoff(project: str | Path) -> HandoffPlan:
     remotes = (_git(root, "remote") or "").split()
     remote = "origin" if "origin" in remotes else (remotes[0] if remotes else None)
     repo = repo_of(root, remote) if remote else None
-    return HandoffPlan(project=project, root=root, base=base, remote=remote, repo=repo, git_state=_git_state(root))
+    plan = HandoffPlan(project=project, root=root, base=base, remote=remote, repo=repo, git_state=_git_state(root))
+    if remote is not None:
+        plan.warnings += _base_on_remote(plan, remote)
+    return plan
+
+
+def _base_on_remote(plan: HandoffPlan, remote: str) -> list[str]:
+    """Stop when the remote answers and does not have the base branch. Otherwise what the person should know.
+
+    Seen on a real project: the base was a branch only that machine had. The run worked for 19 minutes, the
+    push went through, and GitHub refused the pull request (422 on ``base``).
+
+    A remote that does not answer (no network, no access) stops nothing, as when the new branch's name is
+    looked for there (``_branch_taken``): the push is where that fails, with the work already committed.
+    Commits on the base that the remote does not have do not stop the run either. They are said, because
+    the pull request will show them beside the run's own commit.
+    """
+    base, ref = plan.base, f"refs/heads/{plan.base}"
+    push = f"`git push -u {remote} {base}`"
+    listed = _git(plan.root, *_NO_HOOKS, *_push_auth(plan), "ls-remote", "--heads", remote, ref, tokens=True)
+    if listed is None:
+        return [
+            f"Could not ask {remote} whether it has the branch {base} (no network, or no access to it), so that was not "
+            f"checked. If it does not, the pull request cannot be opened: {push} puts it there."
+        ]
+    # A pattern matches the end of a name too (team/next for next), so the name is compared whole.
+    there = next((parts[0] for line in listed.splitlines() if (parts := line.split()) and parts[1:] == [ref]), None)
+    if there is None:
+        raise HandoffError(
+            f"the branch {base} is not on {remote}, so the pull request would have no base there; push it first with "
+            f"{push}, or check out the branch the pull request should target"
+        )
+    # What this machine has and the remote does not. When the remote has moved on to commits that were never
+    # fetched, the last state fetched from it is compared instead; when neither is known, nothing is said.
+    ahead = _git(plan.root, "rev-list", "--count", f"{there}..HEAD") or _git(
+        plan.root, "rev-list", "--count", f"refs/remotes/{remote}/{base}..HEAD"
+    )
+    if ahead and ahead.isdigit() and int(ahead) > 0:
+        one = int(ahead) == 1
+        return [
+            f"{base} has {ahead} commit{'' if one else 's'} that {remote} does not have, so the pull request will show "
+            f"{'it' if one else 'them'} beside this run's work. `git push {remote} {base}` first keeps it to this run's work."
+        ]
+    return []
 
 
 def hand_off(
@@ -537,6 +585,13 @@ def pull_request_body(
                 "",
                 f"⚠️ {_md(decision.stale_line())} See \"Already failing before this change\" below.",
             ]
+        elif decision.verified != decision.total:
+            # Never "all" here either: a check that a model judged counts for nothing, and it is not proven.
+            lines += [
+                f"✅ **{decision.proven_count()} proven in a real browser.**",
+                "",
+                f"⚠️ {_md(decision.not_proven())}.",
+            ]
         else:
             lines.append(f"✅ **All {decision.verified} checks proven in a real browser.**")
         if holds_pull_request(outcome.review):
@@ -739,7 +794,10 @@ def _commit_message(outcome: RunOutcome, contract: Contract) -> str:
     subject = _title(outcome, contract, 72)
     decision = outcome.final.decision if outcome.final is not None else None
     if outcome.terminal == "succeeded" and decision is not None:
-        proof = f"Contexer proved all {decision.verified} checks in Chromium"
+        # "all" only when nothing stands beside the proven checks. Still one line, and plain: the id of a
+        # check that was failing before is whatever its contract calls it, a trailer or "closes #12" included.
+        beside = decision.not_proven()
+        proof = _plain(f"Contexer proved {decision.proven_count()} in Chromium" + (f"; {beside}" if beside else ""))
     else:
         # One line: a reason of several could add a trailer to the commit, or a line that closes an issue.
         proof = f"Contexer: not done yet — {_plain(' '.join(outcome.reason.split()))}"
