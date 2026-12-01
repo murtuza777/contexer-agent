@@ -1604,6 +1604,20 @@ with the code, not from the audit.
   with two live runs at once; another program can take the free port
   between the probe and the start, and the start then fails and says so.
 
+### REL-13 A run GitHub cancelled is run again by itself
+- **Type.** Reliability, CI. **Priority.** P2. **Effort.** S.
+- **Problem.** Six CI runs between 2026-11-28 and 2026-12-02 were red only
+  because GitHub had no macOS runner: the job was cancelled after 15
+  minutes and the run marked failed. Main showed a red cross for code that
+  passed, and each one was rerun by hand.
+- **Built 2026-12-02.** `.github/workflows/rerun-cancelled.yml` follows a
+  failed CI run and reruns its cancelled jobs when no job failed or timed
+  out, up to attempt 3 (`.github/scripts/rerun_cancelled.py`, from the
+  default branch). A real failure and a run a person cancelled are left
+  alone. Tests: `tests/test_ci_rerun_cancelled.py`. Open: the workflow
+  itself cannot be run from a test and first acts on the next cancelled run
+  after it is on main.
+
 ### COST-8 The Intent result is reused when nothing changed
 - **Type.** Cost. **Priority.** P3. **Effort.** S. **Depends on.** COST-7.
 - **Do.** Build only if `COST-7` shows the Intent agent takes a tenth or
