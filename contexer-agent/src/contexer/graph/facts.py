@@ -12,6 +12,7 @@ from contexer.contract import Contract
 from contexer.controller.models import Attempt
 from contexer.controller.shared import sig_label, signatures
 from contexer.crew.diagnoser import Failure, Tried
+from contexer.crew.reviewer import CommandRun, command_caveats
 from contexer.evidence.test_report import AgentUsage
 from contexer.gate.models import RunResult
 from contexer.graph.context import RunContext
@@ -36,6 +37,27 @@ def escalation_due(state: LoopState, after: int) -> bool:
     same way and one that only moved the failure elsewhere all count; one more check proven does not.
     """
     return state.get("escalated_at") is None and state.get("stalled", 0) >= after
+
+
+def _caveats(state: LoopState, attempts: list[Attempt], best: int | None, turn_timeout: float) -> list[str]:
+    """What a run that passed its checks does not know, as sentences for the end of its reason (``RunOutcome.caveats``).
+
+    Both are read from data the run kept, never from text:
+
+    * a coding turn that was stopped at its time limit (``AgentTurn.status == "timeout"``, which the adapter
+      sets), when its work is what the run hands over: the attempt that stands, and the attempt a review's
+      repair was asked on, because that repair was told to fix one thing and not to finish the work. A
+      stopped turn whose checks failed, and that a later repair turn completed, is not held against the
+      run: the agent ended a turn on that work by its own account;
+    * a project command the review could not finish, or could not run (``crew/reviewer.py: command_caveats``).
+    """
+    handed = {best, state.get("review_passed")}
+    said = [
+        f"The coding agent was stopped at its time limit ({turn_timeout:g} s) in attempt {a.n}, so its work may be unfinished."
+        for a in attempts
+        if a.n in handed and a.agent.status == "timeout"
+    ]
+    return said + command_caveats([CommandRun.model_validate(ran) for ran in state.get("review_commands", [])])
 
 
 def _check_rows(result: RunResult, contract_id: str) -> list[dict[str, Any]]:

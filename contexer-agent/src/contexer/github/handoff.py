@@ -513,6 +513,10 @@ def pull_request_body(
             ]
         else:
             lines.append(f"✅ **All {decision.verified} checks proven in a real browser.**")
+        # What the run does not know, right under what it proved: a project command that did not finish, a
+        # coding turn that was stopped at its time limit (RunOutcome.caveats).
+        for unknown in outcome.caveats:
+            lines += ["", f"⚠️ {_md(unknown)}"]
         if holds_pull_request(outcome.review):
             lines += [
                 "",

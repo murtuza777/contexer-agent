@@ -116,6 +116,18 @@ class ReviewRow(BaseModel):
     backed: bool = False
 
 
+class CommandRow(BaseModel):
+    """One of the project's own commands as the review ran it: how it ended, its seconds and its time limit."""
+
+    command: str
+    status: str  # passed, failed, timed_out or not_run
+    exit_code: int | None = None
+    seconds: float = 0.0
+    limit: float | None = None
+    # For a command that was not run: why.
+    output_tail: str = ""
+
+
 class AgentRow(BaseModel):
     """What one of Contexer's own agents used in the run."""
 
@@ -142,6 +154,9 @@ class AgentRunSummary(BaseModel):
     intent_id: str = ""
     corrections: list[str] = Field(default_factory=list)
     review: list[ReviewRow] = Field(default_factory=list)
+    commands: list[CommandRow] = Field(default_factory=list)
+    # What a run that succeeded does not know; the same sentences end `reason`.
+    caveats: list[str] = Field(default_factory=list)
     # Whether the earlier contracts were replayed before the first turn. None: there were none to replay.
     baseline_ran: bool | None = None
 

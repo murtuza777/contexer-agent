@@ -13,7 +13,16 @@ from contexer.contract.store import CONTEXER_DIR, CONTRACTS_DIR
 from contexer.controller.models import RunOutcome
 from contexer.evidence.report import write_evidence
 from contexer.evidence.rundir import RunDir, write_whole
-from contexer.gate.models import AgentRow, AgentRunSummary, AttemptRow, GateDecision, ReviewRow, RunResult, TriageRow
+from contexer.gate.models import (
+    AgentRow,
+    AgentRunSummary,
+    AttemptRow,
+    CommandRow,
+    GateDecision,
+    ReviewRow,
+    RunResult,
+    TriageRow,
+)
 from contexer.intent.store import INTENT_DIR
 from contexer.skills.store import SKILLS_DIR
 
@@ -38,6 +47,8 @@ def write_run_evidence(project: Path, outcome: RunOutcome, run: RunDir) -> None:
         intent_id=outcome.intent_id,
         corrections=list(outcome.corrections),
         review=[ReviewRow(**note.model_dump(exclude={"evidence"})) for note in outcome.review],
+        commands=[CommandRow(**ran.model_dump(exclude={"name"})) for ran in outcome.commands],
+        caveats=list(outcome.caveats),
         baseline_ran=outcome.baseline["ran"] if outcome.baseline else None,
         attempts=[
             AttemptRow(
