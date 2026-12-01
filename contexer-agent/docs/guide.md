@@ -221,7 +221,9 @@ app, [HealthCare.Ai](https://github.com/murtuza777/HealthCare.Ai)):
   `port` to the address the app expects.
 - **Checks share the app's data.** One check adds an item, the next one
   counts items and is off by one. `[app] reset` puts the data back before
-  each check.
+  each check. When the command names a file in the project (a seed file),
+  the agent that drafts the checks is shown it, so a check can expect the
+  exact text the seeded data gives.
 - **Commit `contexer.toml`** next to the contracts, or a teammate replays
   signed-in checks signed out. Passwords stay in `.env` or CI secrets.
 - **Use a test account that is past any first-run screen** (consent,
