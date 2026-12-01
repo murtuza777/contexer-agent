@@ -24,6 +24,8 @@ Rules:
 - Contexer runs the browser checks itself. Do not install Playwright or browsers, and do not write or run
   end-to-end tests for these checks: that only costs time.
 - Do not modify anything under .contexer/ — the approved contract lives there and edits to it refute the run.
+- Do not read or print files that hold secrets (.env, .dev.vars and the like). You do not need the test account:
+  Contexer signs in and checks the app itself.
 - Do not commit, push, or rewrite git history.
 - The app must load and run without uncaught exceptions or console errors.
 - When you are done, reply with a short summary of what you changed and why."""
