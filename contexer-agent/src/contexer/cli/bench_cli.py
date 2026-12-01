@@ -73,11 +73,19 @@ def bench(
     repair_only: bool = typer.Option(
         False, "--repair-only", help="Repair suite: the first turn changes nothing, so every fix is a repair."
     ),
+    stack: int | None = typer.Option(
+        None,
+        "--stack",
+        min=2,
+        help="Repair suite: up to N of an app's seeded bugs at once, a harder job for a model that fixes one bug in one turn. "
+        "Compare it only with a run of the same stacks.",
+    ),
     steps: int | None = typer.Option(None, "--steps", min=1, help="Tester suite: the most model calls per app variant."),
     arm: str | None = typer.Option(
         None,
         "--arm",
-        help="Repair suite: alone (one coding turn, nothing else), rules (repair rounds decided by rules), "
+        help="Repair suite: goal (one coding turn told the goal in words, none of the checks: no Contexer at all), "
+        "alone (one coding turn shown the checks, nothing else), rules (repair rounds decided by rules), "
         "agents (the Planner, Triage, the Diagnoser and the review on your model), ladder (agents and --escalate-model). "
         "Without it, the suite's usual run.",
     ),
@@ -102,6 +110,8 @@ def bench(
         then, now = (_earlier_report(path, suite) for path in compare)
         _print_rates(console, now, _Earlier(compare[0], then), now_name="This report")
         return
+    if suite != "repair" and stack is not None:
+        raise typer.BadParameter("--stack belongs to the repair suite", param_hint="--stack")
     if suite != "repair" and (arm or escalate_model or escalate_after):
         raise typer.BadParameter("--arm, --escalate-model and --escalate-after belong to the repair suite", param_hint="--arm")
     root = fixtures or _default_fixtures()
@@ -129,6 +139,7 @@ def bench(
         _bench_repair(
             console, root, app, out, agent, model, bug, limit, rounds, repair_only, repeats or 1, earlier, sample,
             _Arm(arm, escalate_model, escalate_after),
+            stack,
         )  # fmt: skip
         return
     if suite == "tester":
@@ -271,7 +282,7 @@ def _print_rates(console: Console, report: Any, earlier: _Earlier | None, now_na
     if hasattr(report, "label") and hasattr(then, "label"):
         console.print(f"  {now_name}: {escape(report.label())}")
         console.print(f"  That report: {escape(then.label())}")
-    why = unlike(_sample(report), _cases(report), _sample(then), _cases(then))
+    why = _unlike_stacks(report, then) or unlike(_sample(report), _cases(report), _sample(then), _cases(then))
     if why:
         term.fields(console, [("not compared", escape(why))])
         return
@@ -287,6 +298,19 @@ def _print_rates(console: Console, report: Any, earlier: _Earlier | None, now_na
             *((name, escape(f"{used.text()}; was {was_spend[name].text()}")) for name, used in spend.items() if name in was_spend),
         ],
     )
+
+
+def _unlike_stacks(report: Any, then: Any) -> str:
+    """Why two repair reports are not of the same cases because of ``--stack``. Empty when they are."""
+    here, there = getattr(report, "stack", None), getattr(then, "stack", None)
+    if here is None and there is None:
+        return ""
+    if here is None or there is None:
+        stacked, n = ("this run", here) if there is None else ("that report", there)
+        return f"{stacked} had up to {n} bugs at once (--stack {n}) and the other had one bug in each case"
+    if set(_cases(report)) != set(_cases(then)):
+        return "the two ran different stacks of bugs"
+    return ""
 
 
 def _sample(report: Any) -> int | None:
@@ -444,9 +468,10 @@ def _bench_repair(
     earlier: _Earlier | None = None,
     sample: int | None = None,
     arm: _Arm = _Arm(),
+    stack: int | None = None,
 ) -> None:
     from contexer.agents import create_agent
-    from contexer.bench.repair import ARMS, RepairRun, results_markdown, run_repair_bench, switch_line
+    from contexer.bench.repair import ARMS, RepairRun, results_markdown, run_repair_bench, stack_line, switch_line
     from contexer.cli import run_cli
     from contexer.config.project import load_project_env
     from contexer.llm.chat import describe_model
@@ -459,9 +484,9 @@ def _bench_repair(
         raise typer.BadParameter("--escalate-model and --escalate-after belong to --arm ladder", param_hint="--escalate-model")
     if arm.name == "ladder" and not arm.escalate_model:
         raise typer.BadParameter("--arm ladder needs the second coding model: --escalate-model MODEL", param_hint="--arm")
-    if arm.name == "alone" and repair_only:
+    if arm.name in ("goal", "alone") and repair_only:
         raise typer.BadParameter(
-            "--repair-only gives the first turn nothing to do, and --arm alone has only that turn", param_hint="--repair-only"
+            f"--repair-only gives the first turn nothing to do, and --arm {arm.name} has only that turn", param_hint="--repair-only"
         )
     try:
         create_agent(agent, model).close()  # refuse a name or a turns file that cannot work before anything runs
@@ -469,7 +494,7 @@ def _bench_repair(
         raise typer.BadParameter(str(exc), param_hint="--agent") from exc
     load_project_env(Path.cwd())
     # alone and rules withhold the model of Contexer's own agents; agents and ladder cannot run without it.
-    crew = None if arm.name in ("alone", "rules") else run_cli.crew_model(Path.cwd())
+    crew = None if arm.name in ("goal", "alone", "rules") else run_cli.crew_model(Path.cwd())
     if arm.name in ("agents", "ladder") and crew is None:
         raise typer.BadParameter(
             f"--arm {arm.name} needs a model for Contexer's own agents: run `contexer setup`, or set a model key", param_hint="--arm"
@@ -491,6 +516,8 @@ def _bench_repair(
     mode = "repair only" if repair_only else "from the first turn"
     if arm.name is not None:
         mode += f" · arm {arm.name}" + (f" (then {arm.escalate_model})" if arm.escalate_model else "")
+    if stack is not None:
+        mode += f" · bugs stacked, up to {stack} at once"
     term.header(console, "bench", f"{term.path(root)} · repair suite · {agent} · {mode}")
     try:
         report = asyncio.run(
@@ -509,6 +536,7 @@ def _bench_repair(
                 arm=arm.name,
                 make_escalation=make_escalation,
                 escalate_after=escalate_after,
+                stack=stack,
             )
         )
     except ValueError as exc:
@@ -535,6 +563,8 @@ def _bench_repair(
     console.print(table)
     if arm.name == "ladder":
         console.print(switch_line(score))
+    if stack is not None:
+        console.print(f"[dim]{escape(stack_line(report))}[/]")
     _sample_note(console, report)
     _print_rates(console, report, earlier)
     if out:

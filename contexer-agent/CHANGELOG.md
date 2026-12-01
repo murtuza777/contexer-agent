@@ -17,6 +17,15 @@ Milestone I, spending less on models: [the plan](docs/production/cost.md).
   with each part of Contexer's loop, all scored by the same replayed contract. `--compare` given twice
   compares two reports without running anything, naming each report's arm and models. No comparison of
   arms has been published yet: the one cheap model tried fixes every seeded bug in one turn (`EVAL-2`).
+- **`contexer bench --suite repair --stack N`** puts up to N of an app's seeded bugs in the app at once,
+  so a case is several fixes and counts only when the whole contract passes. Bugs that change the same
+  lines go to different cases, and no bug is left out. A stacked report is compared only with one of
+  the same stacks (`EVAL-5`).
+- **`--arm goal`**: one coding turn told only the goal in a sentence and never shown a check. This is
+  the coding model with no Contexer at all; `alone` already carries the approved checks. First
+  comparison, OpenCode on Azure DeepSeek V4.1 Flash with `--stack 6` and three repeats: 42 of 48 cases
+  fixed told only the goal, 48 of 48 with the checks and repair rounds
+  ([results](bench/repair-results/opencode-azure-deepseek-v4.1-flash-stacked.md)).
 - **A stronger coding model only for what the first could not fix.** `[agent] escalate_model` names a
   second model for the coding agent, and `escalate_after` says how many repair rounds in a row may fail
   to raise the best score before the run switches to it. Unset, it is 2, or one less than the repair
@@ -44,6 +53,13 @@ Milestone I, spending less on models: [the plan](docs/production/cost.md).
   spread over the apps, so a benchmark can be run before and after a change. Reports carry input, cached
   input and output tokens and cost per run, and `--compare` shows them for both reports. A sample is
   compared only with the same sample (`EVAL-4`).
+
+### Fixed
+
+- **Two runs with OpenCode at the same time no longer break each other.** Each run starts its own
+  OpenCode server on a free port. Before, both used port 4096: the second run borrowed the first run's
+  server and failed with "OpenCode server is not reachable" when the first run ended.
+  `OPENCODE_SERVER_URL` still names a server to use instead, and that one is never stopped (`REL-12`).
 
 ### Changed
 

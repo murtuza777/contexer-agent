@@ -90,6 +90,50 @@ async def test_alone_counts_a_first_turn_fix_as_fixed_on_the_first_try(fixtures:
     assert (report.score.fixed, report.score.first_try, report.score.attempts) == (1, 1, 1)
 
 
+async def test_goal_is_one_turn_told_the_goal_in_words_and_none_of_the_checks(fixtures: Path) -> None:
+    agents: list[ScriptedAgent] = []
+
+    def make() -> ScriptedAgent:
+        agents.append(ScriptedAgent([{"app.js": GOOD_JS}, {"app.js": GOOD_JS}]))
+        return agents[-1]
+
+    report = await _bench(fixtures, make, arm="goal")
+
+    prompt = agents[0].prompts[0]
+    assert len(agents[0].prompts) == 1
+    assert "Users can add, complete and delete tasks, and the remaining count stays correct" in prompt
+    assert "Acceptance checks" not in prompt and "expect:" not in prompt and "do:" not in prompt
+    assert (report.score.fixed, report.score.first_try, report.score.attempts) == (1, 1, 1)
+    assert report.arm == "goal" and report.rounds == 0
+    assert report.arm_settings == {"max_repair_rounds": 0, "plan": False, "review": False, "crew": "off", "first_instruction": "goal"}
+
+
+async def test_goal_is_scored_by_the_contract_it_was_never_shown(fixtures: Path) -> None:
+    report = await _bench(fixtures, lambda: ScriptedAgent([{}]), arm="goal")
+    assert [(r.fixed, r.terminal, r.attempts) for r in report.runs] == [(False, "failed_checks", 1)]
+
+
+async def test_goal_takes_no_model_and_no_repair_only(fixtures: Path) -> None:
+    with pytest.raises(ValueError, match="no model"):
+        await _bench(fixtures, _after_a_repair, arm="goal", model=AgentScript())
+    with pytest.raises(ValueError, match="repair-only"):
+        await _bench(fixtures, _after_a_repair, arm="goal", repair_only=True)
+
+
+def test_the_command_runs_the_goal_arm_without_asking_for_a_model(fixtures: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def not_asked(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the goal arm must not ask for the model of Contexer's agents")
+
+    monkeypatch.setattr("contexer.cli.run_cli.crew_model", not_asked)
+    turns = tmp_path / "goal-turns.json"
+    turns.write_text(json.dumps([{"app.js": GOOD_JS}]), encoding="utf-8")
+    result = CliRunner().invoke(
+        cli, ["bench", "--suite", "repair", "--fixtures", str(fixtures), "--agent", "scripted", "--model", str(turns), "--bug", BUG, "--arm", "goal"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "arm goal" in " ".join(re.sub(r"\x1b\[[0-9;]*m", "", result.output).split())
+
+
 async def test_rules_repairs_and_fixes_what_alone_could_not(fixtures: Path) -> None:
     report = await _bench(fixtures, _after_a_repair, arm="rules")
 
