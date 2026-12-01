@@ -29,6 +29,7 @@ Not listed: what was fixed on 2026-11-24 ([audit.md](audit.md) §4).
 | G | AGT-1, AGT-2, AGT-3, AGT-4 |
 | H | REL-9, REL-10, REL-11, DOC-2, CLN-1 |
 | I | COST-5, COST-6, COST-7, COST-8, CTX-6, MOD-6, MOD-7, MOD-8, EVAL-4, EVAL-5, REL-12 ([cost.md](cost.md)) |
+| J | AGT-5, AGT-6, SEC-11, REL-13, REL-14, REL-15; open: AGT-7, DX-6, DX-7, CLN-2 ([field test](field-test-2026-12-02.md)) |
 
 Critical path: SEC-1 → SEC-2 → SEC-4 → REL-1 → REL-3 → REL-5 → INT-1 →
 INT-2 → DX-1 → DX-3 → DOC-1 → REL-11. BRIEF-1 runs beside INT-1.
@@ -1617,6 +1618,122 @@ with the code, not from the audit.
   alone. Tests: `tests/test_ci_rerun_cancelled.py`. Open: the workflow
   itself cannot be run from a test and first acts on the next cancelled run
   after it is on main.
+
+### AGT-5 What the goal states is checked, or said to be unchecked
+- **Type.** Reliability, agents. **Priority.** P0. **Effort.** M.
+- **Problem.** Field test 2026-12-02 ([notes](field-test-2026-12-02.md)): a
+  goal quoted eight sentences, the Intent agent drafted two checks expecting
+  two of them, wrote the rest as templates, and the run ended "2 of 2 checks
+  proven". No code compared the goal with the checks, and the seed file
+  named in `[app] reset` was never shown to the agent.
+- **Built 2026-12-02.** `contract/coverage.py` finds the quoted sentences
+  no check expects; `crew/intent.py` sends them back once; the rest is
+  stored in the contract (`unchecked`), shown before approval and added to
+  the run's reason, the pull request and the issue comments.
+  `appserver/reset.py: starting_data` shows the Intent agent the reset
+  command and the project files it names. Tests:
+  `tests/test_intent_goal_coverage.py`. Open: behaviours are not tied to
+  checks; the older drafting path (`contexer contract draft`) and
+  hand-written contracts are not compared; a sentence that must not appear
+  is listed as unchecked; a reset script is not followed into
+  `package.json`; the pure-function tests were written with the code.
+
+### AGT-6 An agent's last step is its answer
+- **Type.** Reliability, agents. **Priority.** P1. **Effort.** S.
+- **Problem.** Seen live 2026-12-02 on DeepSeek: the Planner made 24 reads
+  in 12 steps (192,274 input tokens), never called `submit`, and the
+  instruction was sent without a brief.
+- **Built 2026-12-02.** In the loop every agent runs in (`crew/base.py:
+  _last_step`): before the last model call of an agent that has tools, one
+  more message after the results of the step before, and that call offers
+  only `submit`. No tool choice is forced. The transcript gets a
+  `last_step` line. Tests: `tests/test_agent_last_step.py`. Open: the last
+  request is not read from the prompt cache, because its tools differ; a
+  provider that refuses a user message after a tool result (Mistral,
+  possibly) is not handled; a tool the model calls on the last step anyway
+  still runs.
+
+### SEC-11 The coding agent, the project's secrets and what it leaves behind
+- **Type.** Security. **Priority.** P0. **Effort.** M.
+- **Problem.** Field test 2026-12-02: the coding agent ran `cat .env`,
+  signed in with the test account through a Playwright MCP server from the
+  person's own OpenCode configuration, and that server left
+  `.playwright-mcp/page-*.yml` in the project. The hand-over staged every
+  path of the snapshot diff, so three dumps of signed-in pages were pushed
+  to a public repository. The first instruction listed `.env` under
+  "Files:" and had no rule on secrets.
+- **Built 2026-12-02.** `checkpoint/shadow.py` holds one definition:
+  `SECRET_FILES` and `TOOL_LEFTOVERS` (`.playwright-mcp`,
+  `playwright-report`, `test-results`), both in `DEFAULT_EXCLUDES`. An
+  existing snapshot repository gets the new list at its next snapshot.
+  `github/handoff.py: left_by_tools` names such a folder in the hand-over's
+  note. `workflow/inspector.py` leaves the secret files and the tool folders
+  out of "Files:"; `controller/prompts.py` has one rule more.
+  `agents/opencode_agent.py: opencode_env` sets `permission.read` and
+  `permission.bash` denials for the same names. Tests:
+  `tests/test_agent_leftovers.py`, `tests/test_opencode_adapter.py`. Tried
+  live on OpenCode 1.4.3 with DeepSeek: `cat .env` and reading `.dev.vars`
+  refused, `.env.example` still read, edits and commands still work; on the
+  code before, both secrets were printed. Open: the shell rules match
+  command text, so a script that opens the file, a quoted name or a glob is
+  not stopped; a newer OpenCode with a `permissions` array is not checked;
+  the rules apply only to a server Contexer starts; the person's own MCP
+  servers are not disabled (their choice); `.env.production` is in neither
+  list; Claude Code and Codex get the instruction only; the reviewer still
+  lowers a high `convention` note to medium.
+
+### REL-14 The hand-over says what was proven, and checks its base first
+- **Type.** Reliability. **Priority.** P1. **Effort.** M.
+- **Problem.** Seen live 2026-12-02. The commit said "proved all 6 checks"
+  while 9 were replayed and 3 earlier ones were failing before the change.
+  The base branch was only on that machine: after 19 minutes the push went
+  through and GitHub refused the pull request (422 on `base`). The warning
+  named the earlier failing checks and left the reason they shared in the
+  evidence file.
+- **Built 2026-12-02.** `GateDecision.proven_count` and `not_proven` word
+  the count in one place: "all N" only when every check was proven. The
+  commit, the pull request, the issue comment, the commit status and the
+  report use them. `plan_handoff` asks the remote for the base with
+  `git ls-remote` and refuses with `git push -u <remote> <base>`; an
+  unreachable remote and unpushed commits on the base are warnings. The
+  baseline warning gives each reason once (`graph/facts.py`). Tests:
+  `tests/test_handover_truth.py`. Open: the base is checked once at the
+  start, not again before the push; `contexer runs` still counts a run with
+  earlier failing checks as "every check proven".
+
+### REL-15 What did not finish is said
+- **Type.** Reliability. **Priority.** P0. **Effort.** M.
+- **Problem.** Field test 2026-12-02: a run ended "Succeeded, Every check
+  proven in the browser." after its coding turn hit the 900 s limit and
+  `npm run test` timed out at 180 s in the review. The project's tests then
+  failed, 1 of 250. Only the word "timeout" in the attempt line said
+  anything.
+- **Built 2026-12-02.** A timed-out command is a backed high note
+  (`unfinished`: a draft pull request, no repair turn); commands that could
+  not run are one low note. `run.json` keeps `commands` and `caveats`; the
+  reason, the last line, the report, the pull request body and `--json` say
+  what is not known. The limit is 600 s, `[review] command_timeout`. Tests:
+  `tests/test_unfinished_commands.py`. Open: a stopped turn alone does not
+  make the pull request a draft; a failing test command does not hold a
+  pull request after its one repair; a review repair runs the commands
+  again, so a hung command can cost the limit twice; the state is still
+  `succeeded`.
+
+### Open after the field test of 2026-12-02 (not built)
+- **AGT-7 A review note that is right can start a repair.** A model's note
+  is never `backed`, so it never starts a repair. In run 2 the reviewer on
+  DeepSeek named two real faults, one of them a test name the goal listed.
+  Needs a way for code to back a note (a failing test the reviewer writes,
+  or a goal sentence the note quotes) before any note may cost a turn.
+- **DX-6 A check can upload a file.** No step sets a file input, so a
+  feature that starts with an upload cannot be checked through its page.
+- **DX-7 Checks of one run can start from different data.** `[app] reset`
+  is one state. Two states of one page (signs shown, nothing stands out)
+  cannot both be checked; `contract draft` on `gpt-5.4` and on DeepSeek both
+  wrote checks that contradict each other for this reason.
+- **CLN-2 One way to draft checks.** `contexer run` drafts with the Intent
+  agent; `contexer contract draft` drafts another way and gave different
+  checks for the same goal.
 
 ### COST-8 The Intent result is reused when nothing changed
 - **Type.** Cost. **Priority.** P3. **Effort.** S. **Depends on.** COST-7.

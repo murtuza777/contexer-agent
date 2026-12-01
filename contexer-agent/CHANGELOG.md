@@ -53,9 +53,60 @@ Milestone I, spending less on models: [the plan](docs/production/cost.md).
   spread over the apps, so a benchmark can be run before and after a change. Reports carry input, cached
   input and output tokens and cost per run, and `--compare` shows them for both reports. A sample is
   compared only with the same sample (`EVAL-4`).
+- **What the goal states in quotes is checked, or said to be unchecked.** Code reads the sentences a
+  goal gives in double quotes and compares them with what the drafted checks expect. The ones no check
+  expects go back to the Intent agent once, by name. What is still expected by nothing is listed before
+  approval under "Stated in the goal, checked by nothing:", kept in the contract, and counted in the
+  run's last line, `run.json`, the pull request and the issue comments. When `[app] reset` names a file
+  in the project, the Intent agent is shown it as the data every check starts from; `.env`, `*.db` and
+  files outside the project are never read (`AGT-5`).
+
+### Security
+
+Found in a field test on a real app with an open model:
+[what happened](docs/production/field-test-2026-12-02.md).
+
+- **What a coding agent's tools leave in a project is never committed.** A browser tool from the
+  person's own OpenCode configuration left `.playwright-mcp/page-*.yml` (signed-in pages as text) in the
+  project, and the hand-over pushed three of them to a public repository. `.playwright-mcp/`,
+  `playwright-report/` and `test-results/` are now in no snapshot, diff, revert or hand-over, and the
+  hand-over's note names such a folder when it holds files. **A change the agent makes to a tracked file
+  in one of these folders is no longer handed over** (`SEC-11`).
+- **The coding agent is not pointed at the project's secrets.** The first instruction listed `.env` under
+  "Files:"; it no longer names `.env`, `.env.local`, `.env.*.local` or `.dev.vars`, and it says not to
+  read or print such files and that the test account is not needed. The OpenCode that Contexer starts
+  refuses them to its read tool and as an argument of a shell command: tried live on OpenCode 1.4.3,
+  where `cat .env` and reading `.dev.vars` were refused and both had been answered before. The shell
+  rule matches command text, so a script that opens the file is not stopped (`SEC-11`).
 
 ### Fixed
 
+- **A run no longer ends on a bare "Succeeded" when something did not finish.** A project command the
+  review stopped at its time limit is now a high note, kept in `run.json` with its seconds and limit, and
+  holds a pull request as a draft; it starts no repair turn. A coding turn stopped at its time limit is
+  said too. The state stays `succeeded`; the last line carries the warning mark and says the project's
+  tests are not known to pass, or that the agent's work may be unfinished. Seen live: a run said
+  "Succeeded" while one of the project's 250 unit tests failed (`REL-15`).
+- **Project commands get 600 s each, and `[review] command_timeout` changes it.** It was 180 s, and a
+  250-test suite that takes 157 s idle was stopped inside a run (`REL-15`).
+- **The hand-over no longer says "all" when it was not all.** A run with 6 checks proven and 3 earlier
+  checks already failing before the change wrote "Contexer proved all 6 checks in Chromium" in its
+  commit. The commit, the issue comment, the commit status and the report now say "all N checks" only
+  when every check was proven, and otherwise the count out of the total and what stands beside it. A
+  check that a model judged is counted the same way, in the pull request too (`REL-14`).
+- **`--pr` and `--issue` look for the base branch on the remote before anything is spent.** A base that
+  only your machine has is refused at the start with the command that pushes it
+  (`git push -u <remote> <base>`); before, the run worked, pushed, and GitHub refused the pull request.
+  A remote that does not answer stops nothing and is said. Commits on the base that the remote does
+  not have are said too, because the pull request will show them (`REL-14`).
+- **The warning about earlier checks that were already failing says why.** Each reason is given once,
+  so three checks that failed for one reason are one sentence (`REL-14`).
+- **An agent's last step is its answer.** An agent that kept reading until its step limit handed in
+  nothing: on a cheap model the Planner made 24 reads in 12 steps and the instruction went out without a
+  brief. Before its last step an agent is now told to hand in what it has, and that step offers only
+  `submit`. The agent's transcript has a `last_step` line when this happened (`AGT-6`).
+- **A CI run that failed only because GitHub had no runner is run again by itself**, up to attempt 3. A
+  run in which a job really failed is left alone (`REL-13`).
 - **Two runs with OpenCode at the same time no longer break each other.** Each run starts its own
   OpenCode server on a free port. Before, both used port 4096: the second run borrowed the first run's
   server and failed with "OpenCode server is not reachable" when the first run ended.
