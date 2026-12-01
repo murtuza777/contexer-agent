@@ -13,7 +13,7 @@ from typing import Any
 
 from contexer.controller.models import Attempt, RunOutcome
 from contexer.controller.shared import write_run_evidence
-from contexer.crew.reviewer import ReviewNote
+from contexer.crew.reviewer import CommandRun, ReviewNote
 from contexer.crew.transcript import Masker
 from contexer.crew.triage import TriageDecision
 from contexer.evidence.rundir import write_whole
@@ -45,6 +45,7 @@ def _outcome(ctx: RunContext, state: LoopState, attempts: list[Attempt]) -> RunO
         intent_id=state.get("intent_id") or "",
         corrections=list(state.get("corrections", [])),
         review=[ReviewNote.model_validate(note) for note in state.get("review", [])],
+        commands=[CommandRun.model_validate(ran) for ran in state.get("review_commands", [])],
         crew_cost_usd=_crew_cost(state),
         crew_cost_estimated=bool(ctx.budget is not None and ctx.budget.estimated),
         baseline=state.get("baseline"),

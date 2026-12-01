@@ -462,6 +462,7 @@ model adds, and waiting, stopping and resuming, follow under
 | `budget_usd` | none | `--budget`, `[agent] budget_usd` |
 | `turn_timeout` | 900 s | `[agent] turn_timeout` |
 | `escalate_after` | 2, or rounds − 1 when that is less | `[agent] escalate_after` (used only with `[agent] escalate_model`) |
+| `command_timeout` | 600 s | `[review] command_timeout` (each of the project's own commands in the review) |
 | `wall_clock` | 3600 s | — |
 | `judged_policy` | `advisory` | `[gate] judged` |
 
@@ -583,6 +584,19 @@ unverified checks, or the app did not start, after the last round),
 `budget_exhausted`, `timed_out`, `tampered`, `agent_error`, `app_error`,
 `cancelled`, `internal_error` (a fault in Contexer: the files are put back as
 for a stopped run, and the traceback is kept in the run folder as `crash.txt`).
+
+**What a pass does not know** (`graph/facts.py: _caveats`,
+`RunOutcome.caveats`): `succeeded` means every check was proven in the
+browser, and nothing more. When the review could not finish or run one of
+the project's own commands, or the coding turn of the attempt that is handed
+over was stopped at `turn_timeout` (`AgentTurn.status == "timeout"`), the run
+still ends `succeeded` with exit code 0, and its reason goes on in plain
+words: the project's tests are not known to pass, or the agent's work may be
+unfinished. The terminal prints that last line with the warning mark instead
+of the tick, and the same sentences are in `run.json` (`caveats`), the
+report, the pull request body and the `end` event of `--json`. A stopped
+turn whose checks failed and that a later repair turn completed is not said
+again at the end.
 
 **End state**: a successful run leaves the last attempt. Otherwise the best
 attempt is restored; with no usable attempt the baseline comes back. A
@@ -798,12 +812,18 @@ when there are other approved contracts and no baseline yet, `plan` leads to
     address or a URL are not looked up.
   - `run_commands`, code only: the `test`, `lint`, `typecheck` and
     `type-check` scripts of the project's `package.json`, each once, with
-    a time limit (180 s), `CI=1`, and an environment without any variable
-    named like a credential. Nothing else is ever run. npm's placeholder
-    test script is skipped, and when dependencies are declared but not
-    installed the commands are not run. A command that fails is a note; one
-    that times out proves nothing. Files a command wrote are put back to
-    the snapshot that passed.
+    a time limit (600 s for each command, `[review] command_timeout`),
+    `CI=1`, and an environment without any variable named like a
+    credential. Nothing else is ever run. npm's placeholder test script is
+    skipped, and when npm is missing or dependencies are declared but not
+    installed the commands are not run. A command that fails is a medium
+    note. One that does not finish in its time is stopped and proves
+    nothing: it is a high note (`unfinished`), so a pull request stays a
+    draft, and it starts no repair turn, because a slow suite is not the
+    coding agent's to fix. Commands that could not be run are one low
+    note. How each command ended, its seconds and its limit are kept in
+    `run.json` (`commands`) and shown in the report. Files a command wrote
+    are put back to the snapshot that passed.
   - the Reviewer agent, when a model is configured: `read_file`, `grep`
     and `list_changed_files`, all read-only. Its notes must name a file
     the diff touches, are capped at 500 characters and 20 notes, and
@@ -1852,7 +1872,8 @@ The summary at the end of a graph run does not repeat the attempts.
 and nothing else: `run-start`, `checks`, `attempt-start`, `agent`,
 `agent-done`, `phase`, `verdict`, `strategy`, `review`, `revert`, `app`,
 and a last `end` with `terminal`, `reason`, `exit_code`, `attempts`,
-`cost_usd`, `report`, `pull_request` and `draft`. It needs `--yes`, since
+`cost_usd`, `caveats` (what a pass does not know; empty for a clean run),
+`report`, `pull_request` and `draft`. It needs `--yes`, since
 it cannot stop to ask.
 
 `contexer run --plain` (`term.plain_console`) prints the lines that stay
@@ -1928,6 +1949,7 @@ and prints the fix under each problem.
 | `[agents.<name>] model`, `provider`, `max_steps` | the default model, the agent's own cap | Per agent: `intent`, `planner`, `tester`, `challenger`, `triage`, `diagnoser`, `reviewer`. Read by `run` and `test`. `provider` needs `model`; a model that cannot be built stops the command |
 | `[agents] effort`, `[agents.<name>] effort` | none: nothing is sent | How hard a reasoning model thinks: `"low"`, `"medium"` or `"high"`; any other value is refused when the file is read. The agent's own wins over `[agents]`. Sent only to a model known to take it (OpenAI and Azure reasoning models, Claude, and what OpenRouter lists); otherwise left out, and `contexer doctor` says so. A provider that refuses it costs one repeated call, after which it is no longer sent |
 | `[review] dependency_lookup` | `true` | Whether the review asks npm or PyPI about each package a change adds. `false`: no request, no note. A misspelt key in `[review]` is an error |
+| `[review] command_timeout` | 600 | Seconds each of the project's own commands (`npm run test`, `lint`, `typecheck`) may take in the review, not all of them together. A command that takes longer is stopped: the run says the project's tests are not known to pass and a pull request stays a draft. Must be above 0 |
 | `[limits] tokens` | 1,500,000 | Tokens (in and out) Contexer's own agents may use in one run |
 | `[limits] cost_usd` | none | Cost limit for the same. Refused at the start when a model that will be called has no known price |
 

@@ -215,6 +215,7 @@ def run(
         max_repair_rounds=rounds if rounds is not None else config.agent.max_repair_rounds,
         budget_usd=budget if budget is not None else config.agent.budget_usd,
         turn_timeout=config.agent.turn_timeout,
+        command_timeout=config.review.command_timeout,
         judged_policy=config.gate.judged,
         replay_others=not no_replay,
         review=not no_review,
@@ -335,6 +336,9 @@ def _finish(
                 "cost_usd": coding_cost(outcome),
                 "crew_cost_usd": outcome.crew_cost_usd,
                 "review_notes": len(outcome.review),
+                # What a run that succeeded does not know (a project command that did not finish, a coding turn
+                # stopped at its time limit). Empty for a clean run; the same sentences end `reason`.
+                "caveats": outcome.caveats,
                 "report": str(Path(outcome.run_dir, "report.html")),
                 "pull_request": handoff.url if handoff is not None else None,
                 "draft": handoff.draft if handoff is not None else None,
@@ -865,6 +869,10 @@ def _render(
 ) -> None:
     style = term.TERMINAL_STYLE.get(outcome.terminal, "yellow")
     mark = "pass" if outcome.terminal == "succeeded" else "fail" if style == "red" else "warn"
+    if outcome.terminal == "succeeded" and outcome.caveats:
+        # Every check was proven, and the reason goes on to say what was not finished (the project's tests, the
+        # coding turn). That is not a green tick: a person who reads only the mark must not read "all is well".
+        style, mark = "yellow", "warn"
     title = outcome.terminal.replace("_", " ").capitalize()
     console.print()
     console.print(f"{term.mark(mark)} [bold {style}]{escape(title)}[/] [dim]·[/] {escape(outcome.reason)}")

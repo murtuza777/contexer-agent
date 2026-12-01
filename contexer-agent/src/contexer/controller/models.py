@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from contexer import __version__
 from contexer.agents.base import AgentTurn
-from contexer.crew.reviewer import ReviewNote
+from contexer.crew.reviewer import DEFAULT_COMMAND_TIMEOUT, CommandRun, ReviewNote
 from contexer.crew.triage import TriageDecision
 from contexer.evidence.test_report import AgentUsage
 from contexer.gate.models import JudgedPolicy, RunResult
@@ -41,6 +41,9 @@ class RunSettings(BaseModel):
     plan: bool = True
     # Read the diff of a passing attempt before the run ends (crew/reviewer.py).
     review: bool = True
+    # Seconds each of the project's own commands (test, lint, typecheck) may take in that review
+    # ([review] command_timeout). One that takes longer is stopped and said: it proves nothing.
+    command_timeout: float = DEFAULT_COMMAND_TIMEOUT
     # Step caps for Contexer's own agents, by name ("diagnoser", "reviewer"); the agent's default when absent.
     agent_steps: dict[str, int] = Field(default_factory=dict)
     # With a second coding agent given to the run: how many repair rounds in a row may fail to raise the
@@ -100,6 +103,12 @@ class RunOutcome(BaseModel):
     corrections: list[str] = Field(default_factory=list)
     # What the review of the final state found. Advice and facts about the diff; never part of the verdict.
     review: list[ReviewNote] = Field(default_factory=list)
+    # The project's own commands as that review ran them: each with how it ended, its seconds and its time limit.
+    commands: list[CommandRun] = Field(default_factory=list)
+    # What a run that succeeded does not know, in plain sentences that are also the end of `reason`: a project
+    # command that did not finish or could not be run, a coding turn that was stopped at its time limit.
+    # Every check was still proven; these say what was not.
+    caveats: list[str] = Field(default_factory=list)
     # What Contexer's own agents cost in this run. None: the provider reports no price and no rates are configured.
     crew_cost_usd: float | None = None
     # True when any of it was worked out from tokens and the configured rates.

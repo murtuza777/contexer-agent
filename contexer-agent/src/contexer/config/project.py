@@ -234,15 +234,30 @@ class ReviewSettings(BaseModel):
     ```toml
     [review]
     dependency_lookup = false   # do not ask npm or PyPI about the packages a change adds
+    command_timeout = 1200      # seconds each of the project's own commands may take; default 600
     ```
 
     The lookup sends each added package's name to a public registry. A name that is misspelt here is
     an error, not a setting that is quietly left on.
+
+    ``command_timeout`` is for one command (``npm run test``, ``lint``, ``typecheck``), not for all of
+    them together. A command that takes longer is stopped; the run then says the project's tests are
+    not known to pass, and a pull request stays a draft. The default is the reviewer's
+    ``DEFAULT_COMMAND_TIMEOUT`` (a test keeps the two the same).
     """
 
     model_config = ConfigDict(extra="forbid")
 
     dependency_lookup: bool = True
+    command_timeout: float = Field(default=600.0, gt=0)
+
+    @field_validator("command_timeout", mode="before")
+    @classmethod
+    def _seconds(cls, value: object) -> object:
+        # TOML's `true` would otherwise be read as one second.
+        if isinstance(value, bool):
+            raise ValueError("must be a number of seconds above 0")
+        return value
 
 
 class ProjectConfig(BaseModel):

@@ -15,7 +15,7 @@ from pathlib import Path
 
 from contexer.evidence.rundir import PROMPT_FILE, RunDir, write_whole
 from contexer.evidence.screenshots import image_in_run
-from contexer.gate.models import AgentRunSummary, ContractOutcome, RunResult
+from contexer.gate.models import AgentRunSummary, CommandRow, ContractOutcome, RunResult
 from contexer.verification.models import CriterionResult
 
 _METHOD_LABELS = {"assertion": "proven", "judgment": "LLM-judged", "heuristic": "heuristic"}
@@ -269,6 +269,8 @@ def _agent_run_section(result: RunResult) -> str:
     if run.terminal == "succeeded" and d.verified != d.total:
         # "Every" only when every check was proven: one that was failing before the run, or was judged, is not.
         label = f"{d.proven_count()} proven"
+    if run.terminal == "succeeded" and run.caveats:
+        cls = "warn"  # proven, and the reason under it says what was not finished: not the colour of "all is well"
     rows: list[str] = []
     for a in run.attempts:
         best = " <span class='pill pill-ok'>kept</span>" if a.n == run.best_attempt else ""
@@ -354,6 +356,19 @@ _MOVE_LABELS = {
 }
 
 
+def _command_ending(command: CommandRow) -> str:
+    """``passed in 12 s``, ``failed (exit 1) in 40 s``, ``timed out after 600 s``, ``not run: npm is not installed``."""
+    if command.status == "timed_out":
+        limit = f"{command.limit:g} s" if command.limit is not None else f"{command.seconds:.0f} s"
+        return f"<span class='warn'>timed out after {_e(limit)}</span>: not known to pass"
+    if command.status == "not_run":
+        why = f": {_e(command.output_tail)}" if command.output_tail.strip() else ""
+        return f"<span class='warn'>not run</span>{why}"
+    if command.status == "failed":
+        return f"<span class='bad'>failed</span> (exit {_e(str(command.exit_code))}) in {command.seconds:.0f} s"
+    return f"{_e(command.status)} in {command.seconds:.0f} s"
+
+
 def _loop_details(run: AgentRunSummary) -> str:
     """What only the graph engine records: the intent, each triage decision, and Contexer's own agents."""
     parts: list[str] = []
@@ -388,6 +403,13 @@ def _loop_details(run: AgentRunSummary) -> str:
             "<h3>Review</h3><p class='muted'>What reading the diff found after every check passed. A note does not "
             "change the verdict: the checks decide that.</p>"
             f"<table class='diff attempts'><tr><th>Severity</th><th>About</th><th>Where</th><th>Found by</th><th>Note</th></tr>{rows}</table>"
+        )
+    if run.commands:
+        rows = "".join(f"<tr><td><code>{_e(c.command)}</code></td><td>{_command_ending(c)}</td></tr>" for c in run.commands)
+        parts.append(
+            "<h3>The project's own commands</h3><p class='muted'>Run once after every check passed, each with a time "
+            "limit. A command that did not finish, or was not run, says nothing about the change.</p>"
+            f"<table class='diff attempts'><tr><th>Command</th><th>How it ended</th></tr>{rows}</table>"
         )
     if run.agents:
         rows = "".join(

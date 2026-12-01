@@ -93,6 +93,8 @@ class LoopState(_Always, total=False):
     # The notes of the latest review, and the attempt it read.
     review: list[dict[str, Any]]
     reviewed: int
+    # The project's own commands as that review ran them (how each ended, its seconds, its time limit).
+    review_commands: list[dict[str, Any]]
     # How many repairs a review has asked for (at most one), and the passing attempt it asked on.
     review_repairs: int
     review_passed: int | None

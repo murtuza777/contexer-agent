@@ -54,7 +54,7 @@ from contexer.crew.intent import DEFAULT_MAX_STEPS as DEFAULT_INTENT_STEPS
 from contexer.crew.intent import run_intent
 from contexer.crew.planner import DEFAULT_MAX_STEPS as DEFAULT_PLANNER_STEPS
 from contexer.crew.planner import plan_task, task_brief_section
-from contexer.crew.reviewer import DEFAULT_REVIEW_STEPS, review, review_repair_prompt
+from contexer.crew.reviewer import DEFAULT_REVIEW_STEPS, command_caveats, review, review_repair_prompt
 from contexer.crew.triage import DEFAULT_MAX_STEPS as DEFAULT_TRIAGE_STEPS
 from contexer.crew.triage import MOVE_LABELS, AttemptView, Situation, TriageDecision, legal_moves, triage
 from contexer.crew.untrusted import quoted_goal
@@ -67,6 +67,7 @@ from contexer.graph.endings import _outcome
 from contexer.graph.facts import (
     BASELINE_DIR,
     _attempts,
+    _caveats,
     _check_rows,
     _criteria,
     _dump,
@@ -394,6 +395,14 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             files=len(changed),
             spent_usd=state.get("cost_usd", 0.0),
         )
+        if turn.status == "timeout" and changed:
+            # The adapter says so (AgentTurn.status). The files are checked as they are; a pass on them is still
+            # a pass, and the end of the run says the agent never said it was done (facts.py: _caveats).
+            ctx.event(
+                "strategy",
+                f"The coding agent was stopped at its time limit ({ctx.settings.turn_timeout:g} s) before it said it was done. "
+                "The checks are replayed on the files as it left them.",
+            )
         updates: dict[str, Any] = {
             "snapshots": {**state.get("snapshots", {}), str(n): snapshot},
             "current": snapshot,
@@ -582,6 +591,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # Where the work was said to be: the files named here are the ones the change was expected to touch.
             plan="\n".join([state.get("brief", ""), *(" ".join(lead.values()) for lead in state.get("leads", {}).values())]),
             dependency_lookup=dependency_lookup(ctx.project),
+            command_timeout=ctx.settings.command_timeout,
             run_dir=ctx.run.path,
             budget=ctx.budget,
             max_steps=_steps(ctx, "reviewer", DEFAULT_REVIEW_STEPS),
@@ -595,6 +605,13 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             if found.status != "ok":
                 ctx.event("strategy", f"The Reviewer did not finish ({found.error or found.status}); the notes are what a program found.")
         updates["review"] = [note.model_dump(mode="json") for note in found.notes]
+        # Kept, not only shown to the Reviewer: how each of the project's commands ended. What it printed stays
+        # out (a failing or unfinished command's last lines are in its note); for one that was not run it is why.
+        updates["review_commands"] = [
+            ran.model_dump(mode="json", exclude=set() if ran.status == "not_run" else {"output_tail"}) for ran in found.commands
+        ]
+        for unknown in command_caveats(found.commands):
+            ctx.event("strategy", unknown)  # said when it happens; the last line of the run says it again
         to_fix = found.blocking
         if found.notes:
             ctx.event(
@@ -789,6 +806,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         left_out = [u.sentence for u in ctx.contract.still_unchecked()] if ctx.contract is not None else []
         if left_out and terminal == "succeeded":
             reason = f"{reason} {unchecked_line(len(left_out))}".strip()
+        # Every check was proven, and nothing more: what the run does not know is said in the same line.
+        caveats = _caveats(state, attempts, best, ctx.settings.turn_timeout) if terminal == "succeeded" else []
+        if caveats:
+            reason = f"{reason} {' '.join(caveats)}".strip()
 
         # Leave the project in the best state that was reached, and never worse than it was found.
         if terminal == "tampered":
@@ -812,6 +833,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         end = snapshots.get(str(best), baseline) if best is not None else ctx.shadow.snapshot()
         outcome = _outcome(ctx, state, attempts)
         outcome.terminal, outcome.reason = terminal, reason  # type: ignore[assignment]
+        outcome.caveats = caveats
         outcome.best_attempt = best
         outcome.approved_hash = state.get("approved_hash") or ""
         outcome.unchecked = left_out
@@ -834,6 +856,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             crew_cost_usd=outcome.crew_cost_usd,
             seconds=round(outcome.duration_seconds, 1),
             review_notes=len(outcome.review),
+            caveats=caveats,
         )
         return {"terminal": terminal, "reason": reason, "elapsed": outcome.duration_seconds}
 
