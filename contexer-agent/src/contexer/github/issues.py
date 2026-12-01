@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import ValidationError
 
 from contexer.contract import Contract
+from contexer.contract.models import UNCHECKED_HEADING
 from contexer.gate.models import RunResult
 from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
 
@@ -260,6 +261,9 @@ def draft_comment(
         lines.append(f"| {mark} | {_md(criterion.description)} | {today.get(criterion.id, '—')} |")
     executable = sum(1 for c in contract.criteria if c.check)
     lines += ["", f"{executable} of {len(contract.criteria)} checks are executable in the browser."]
+    left_out = contract.unchecked_lines()
+    if left_out:  # what approving these checks leaves out of the goal
+        lines += ["", UNCHECKED_HEADING, "", *[f"- {_md(line)}" for line in left_out]]
     if note:
         lines += ["", f"> ⚠️ {note}"]
     if drafted_by:

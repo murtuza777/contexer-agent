@@ -21,6 +21,7 @@ from rich.markup import escape
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.cli import term
 from contexer.contract import Contract, ContractError, ContractStore
+from contexer.contract.models import UNCHECKED_HEADING
 from contexer.evidence import RunDir, write_evidence
 from contexer.evidence.report import result_json
 from contexer.gate import GateDecision, RunResult
@@ -477,6 +478,11 @@ def print_checklist(console: Console, contract: Contract, *, steps: bool = True)
         if steps and criterion.check:
             for line in criterion.check.describe_lines():
                 console.print(f"      [dim]{escape(line)}[/]")
+    left_out = contract.unchecked_lines()
+    if left_out:  # wherever the checks are read, what they leave out of the goal is read with them
+        console.print()
+        console.print(f"  [yellow]{UNCHECKED_HEADING}[/]")
+        term.bullets(console, [escape(line) for line in left_out], indent=4)
 
 
 # -- contract subcommands --------------------------------------------------------

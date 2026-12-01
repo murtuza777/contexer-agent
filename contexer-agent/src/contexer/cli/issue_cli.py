@@ -28,6 +28,7 @@ from rich.markup import escape
 
 from contexer.agents import create_agent
 from contexer.appserver import AppStartError, open_app
+from contexer.appserver.reset import starting_data
 from contexer.browser.tools import sign_in_secrets
 from contexer.cli import run_cli
 from contexer.cli.gate_cli import compiler_llm, preview_draft
@@ -47,6 +48,7 @@ from contexer.cli.run_cli import (
 )
 from contexer.config.project import ProjectConfigError, load_project_config, load_project_env
 from contexer.contract import Contract, ContractStore
+from contexer.contract.models import unchecked_line
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import unenforceable
 from contexer.crew.context_sources import ContextSource, issue_source
@@ -571,6 +573,7 @@ async def _draft_with_intent(
             origin=origin,
             sources=sources,
             secrets=sign_in_secrets(session.auth),
+            start_data=starting_data(project, session.reset),
         )
         contract = Contract(
             id=contract_id,
@@ -579,6 +582,7 @@ async def _draft_with_intent(
             criteria=[_criterion(check) for check in result.checks],
             source="llm",
             origin=origin,
+            unchecked=result.unchecked,
         )
         return contract, result
 
@@ -653,6 +657,8 @@ def _result_headline(outcome: RunOutcome, handoff: Handoff | None, error: str | 
         # "all" only when nothing stands beside the proven checks (the headline is made one plain line where it is posted).
         beside = decision.not_proven(names=3)
         headline = f"✅ Done: {decision.proven_count()} proven in a real browser" + (f"; {beside}" if beside else "")
+        if outcome.unchecked:  # the checks are not the whole goal, and the issue is where that is read
+            headline += f". {unchecked_line(len(outcome.unchecked)).rstrip('.')}"
     elif outcome.terminal == "cancelled":
         headline = "⏹️ Stopped before the run ended"
     else:
