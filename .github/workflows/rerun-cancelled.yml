@@ -1,0 +1,39 @@
+name: Rerun cancelled jobs
+
+# GitHub sometimes has no macOS runner: the job is cancelled after 15 minutes ("The job was not
+# acquired by Runner of type hosted") and the CI run is marked failed though nothing failed. This runs
+# such a run's cancelled jobs again, up to attempt 3. A run in which a job really failed is left alone.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  rerun:
+    name: Rerun jobs GitHub cancelled
+    # A run a person or a newer push cancelled ends "cancelled", not "failure", and is not touched.
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The default branch: the script that decides never comes from the branch whose run failed.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Decide and rerun
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          gh api "repos/$REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs" --paginate --jq '.jobs[].conclusion' > conclusions.txt
+          python3 .github/scripts/rerun_cancelled.py "$ATTEMPT" < conclusions.txt | tee decision.txt
+          if [ "$(head -n 1 decision.txt)" = "rerun" ]; then
+            gh run rerun "$RUN" --failed --repo "$REPO"
+          fi
