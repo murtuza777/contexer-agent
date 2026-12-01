@@ -119,13 +119,62 @@ def test_a_codex_config_that_is_not_toml_is_left_alone(project: Path) -> None:
 # -- OpenCode -------------------------------------------------------------------------------------------
 
 
-def test_opencode_gets_instructions_and_is_told_how_to_add_the_server(project: Path) -> None:
+OPENCODE_SERVER = {"type": "local", "command": ["contexer", "mcp"], "enabled": True}
+PLUGIN = Path(".opencode") / "plugins" / "contexer.js"
+
+
+def _tree(project: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(project)): p.read_bytes() for p in sorted(project.rglob("*")) if p.is_file()}
+
+
+def test_opencode_gets_the_server_the_plugin_and_instructions(project: Path) -> None:
+    _init(project, "opencode")
+
+    config = json.loads((project / "opencode.json").read_text(encoding="utf-8"))
+    assert config["$schema"] == "https://opencode.ai/config.json"
+    assert config["mcp"]["contexer"] == OPENCODE_SERVER
+    plugin = (project / PLUGIN).read_text(encoding="utf-8")
+    assert "contexer hook stop" in plugin and "session.idle" in plugin
+    _says_the_rules((project / "AGENTS.md").read_text(encoding="utf-8"))
+
+
+def test_opencode_keeps_a_config_a_person_already_has_and_a_second_run_changes_nothing(project: Path) -> None:
+    mine = {"$schema": "https://opencode.ai/config.json", "model": "azure/gpt-5.4", "mcp": {"docs": {"type": "remote", "url": "https://mcp.example.test"}}}
+    (project / "opencode.json").write_text(json.dumps(mine), encoding="utf-8")
+
+    _init(project, "opencode")
+    before = _tree(project)
     said = _init(project, "opencode")
 
-    _says_the_rules((project / "AGENTS.md").read_text(encoding="utf-8"))
-    assert "opencode mcp add" in said  # its config format differs between versions, so its own command writes it
-    assert "no hook" in said
-    assert not (project / "opencode.json").exists() and not (project / ".opencode").exists()
+    data = json.loads((project / "opencode.json").read_text(encoding="utf-8"))
+    assert data["model"] == "azure/gpt-5.4" and data["mcp"]["docs"] == mine["mcp"]["docs"]
+    assert list(data["mcp"]) == ["docs", "contexer"]
+    assert _tree(project) == before  # idempotent: not one byte changes the second time
+    assert "already" in said
+
+
+def test_an_opencode_config_with_comments_is_left_alone_and_the_block_to_add_is_shown(project: Path) -> None:
+    commented = '{\n  // my model\n  "model": "azure/gpt-5.4"\n}\n'
+    (project / "opencode.json").write_text(commented, encoding="utf-8")
+    (project / "opencode.jsonc").write_text(commented, encoding="utf-8")
+
+    said = _init(project, "opencode")
+
+    assert (project / "opencode.json").read_text(encoding="utf-8") == commented
+    assert (project / "opencode.jsonc").read_text(encoding="utf-8") == commented
+    assert '"contexer"' in said and '"command": ["contexer", "mcp"]' in said  # the exact block to add by hand
+    assert (project / PLUGIN).is_file()  # the plugin does not depend on the config
+
+
+def test_a_plugin_file_contexer_did_not_write_is_not_overwritten(project: Path) -> None:
+    plugin = project / PLUGIN
+    plugin.parent.mkdir(parents=True)
+    plugin.write_text("export const Mine = async () => ({});\n", encoding="utf-8")
+
+    said = _init(project, "opencode")
+
+    assert plugin.read_text(encoding="utf-8") == "export const Mine = async () => ({});\n"
+    assert "not written by Contexer" in said and "left unchanged" in said
 
 
 def test_nothing_is_written_for_an_agent_when_none_is_named(project: Path) -> None:

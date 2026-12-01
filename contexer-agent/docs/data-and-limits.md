@@ -93,6 +93,16 @@ in `cli/`, `graph/`, `integrations/` and `bench/` passes `llm_provider=None`.
 what its tools return (the checks, the goal, and for `contexer_verify` what
 the browser saw) and sends that to its own provider.
 
+The OpenCode plugin that `contexer init --agent opencode` installs
+(`.opencode/plugins/contexer.js`, from `integrations/opencode_plugin.js`)
+makes no model call and opens no connection of its own. When a session goes
+idle it runs one local command, `contexer hook stop --agent opencode`, and
+sends what that command printed (what the browser saw when a check failed)
+as text into your own OpenCode session through OpenCode's client. OpenCode
+then sends it to its provider as the next prompt, as it would anything you
+typed; a message sent with `noReply` starts no model turn. Nothing else
+leaves the machine because of the plugin.
+
 ## What each prompt contains
 
 | Prompt | Contents | Reference |

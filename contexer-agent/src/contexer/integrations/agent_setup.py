@@ -3,8 +3,9 @@
 Three things, each in the file that agent itself reads for the project:
 
 * the MCP server (``contexer mcp``), so the agent can read the checks and have them replayed;
-* the stop hook (``contexer hook stop``), so it cannot say "done" while one fails, where the agent has a
-  hook that can refuse a stop;
+* the stop hook (``contexer hook stop``), so it cannot say "done" while one fails: a Stop hook for Claude
+  Code and Codex; for OpenCode, which has no hook that can refuse a stop, a project plugin that runs the
+  same command when a session goes idle and sends a failure back into that session as its next prompt;
 * instructions: when to call Contexer, and that it may not edit ``.contexer/`` or approve a check.
 
 What a person already has in those files is kept, each thing is added once, and a file that cannot be read
@@ -16,6 +17,7 @@ from __future__ import annotations
 import json
 import tomllib
 from dataclasses import dataclass
+from importlib.resources import files
 from pathlib import Path
 from typing import Literal
 
@@ -32,15 +34,22 @@ HOOK_FILES = {
     "codex": Path(".codex") / "hooks.json",
 }
 
-NO_STOP_HOOK = {
-    "opencode": (
-        "OpenCode has no hook that can refuse a stop, so nothing holds it to the checks. "
-        "It is asked, in AGENTS.md, to call contexer_verify before it finishes."
-    ),
-}
+# OpenCode: its project config, and the plugin, shipped in this package and copied into the project.
+# OpenCode 1.4 loads every `{plugin,plugins}/*.{ts,js}` in a project's `.opencode/` folder.
+OPENCODE_CONFIG, OPENCODE_CONFIG_JSONC = "opencode.json", "opencode.jsonc"
+OPENCODE_SCHEMA = "https://opencode.ai/config.json"
+OPENCODE_SERVER = {"type": "local", "command": [SERVER_COMMAND, *SERVER_ARGS], "enabled": True}
+OPENCODE_BLOCK = '"mcp": {\n  "contexer": { "type": "local", "command": ["contexer", "mcp"], "enabled": true }\n}'
+OPENCODE_PLUGIN_FILE = "opencode_plugin.js"
+OPENCODE_PLUGIN_PATH = Path(".opencode") / "plugins" / "contexer.js"
+OPENCODE_PLUGIN_MARK = "// contexer: OpenCode plugin written by `contexer init --agent opencode`"
 
 AFTER_HOOK = {
     "codex": "Codex reads a project's .codex/ folder only once you trust the project, and runs a hook only after you accept it with /hooks.",
+    "opencode": (
+        "OpenCode loads it when it starts (restart it if it is open). When a session goes idle it replays the "
+        "approved checks and sends a failure back into that session."
+    ),
 }
 
 # The start of the block Contexer adds to a file of instructions a person may also write in.
@@ -70,7 +79,7 @@ description: Use when building, fixing or finishing anything in this project. Co
 
 AGENTS_MD_BLOCK = f"{INSTRUCTIONS_MARK}\n## Contexer\n\n{_RULES}"
 
-Status = Literal["written", "present", "unreadable", "unsupported", "manual"]
+Status = Literal["written", "present", "unreadable", "unsupported", "manual", "foreign"]
 
 
 @dataclass(frozen=True)
@@ -98,8 +107,24 @@ def install_server(project_dir: str | Path, agent: str) -> Done:
         return _server_json(project / ".mcp.json")
     if agent == "codex":
         return _server_toml(project / ".codex" / "config.toml")
-    # OpenCode's config is JSON with comments, and where servers sit in it changed between versions.
-    return Done("server", "manual", note="Add the server with OpenCode's own command: `opencode mcp add` (a local server, command `contexer mcp`).")
+    return _server_opencode(project)
+
+
+def _server_opencode(project: Path) -> Done:
+    """Merge ``mcp.contexer`` into ``opencode.json``. A file with comments is a person's: shown what to add, never rewritten."""
+    jsonc = project / OPENCODE_CONFIG_JSONC
+    path = project / OPENCODE_CONFIG
+    if jsonc.exists():
+        return Done("server", "manual", jsonc, f"Contexer does not rewrite a file with comments. Add this to it:\n{OPENCODE_BLOCK}")
+    data: dict[str, object] | None = {"$schema": OPENCODE_SCHEMA} if not path.exists() else _read_json(path)
+    servers = data.setdefault("mcp", {}) if data is not None else None
+    if not isinstance(servers, dict):  # comments, not JSON, or not the shape OpenCode reads
+        return Done("server", "manual", path, f"Contexer cannot read it as plain JSON, so it is not rewritten. Add this to it:\n{OPENCODE_BLOCK}")
+    if SERVER_NAME in servers:
+        return Done("server", "present", path)
+    servers[SERVER_NAME] = dict(OPENCODE_SERVER)
+    write_whole(path, json.dumps(data, indent=2) + "\n")
+    return Done("server", "written", path)
 
 
 def _server_json(path: Path) -> Done:
@@ -144,9 +169,10 @@ def install_stop_hook(project_dir: str | Path, agent: str) -> Done:
     """Add ``contexer hook stop`` to the agent's Stop hooks for this project, once.
 
     Claude Code and Codex read the same shape: ``{"hooks": {"Stop": [{"hooks": [{"type": "command", ...}]}]}}``.
+    OpenCode gets the plugin that runs it instead.
     """
-    if agent in NO_STOP_HOOK:
-        return Done("hook", "unsupported", note=NO_STOP_HOOK[agent])
+    if agent == "opencode":
+        return _opencode_plugin(Path(project_dir).resolve() / OPENCODE_PLUGIN_PATH)
     path = Path(project_dir).resolve() / HOOK_FILES[agent]
     data = _read_json(path)
     if data is None:
@@ -163,6 +189,24 @@ def install_stop_hook(project_dir: str | Path, agent: str) -> Done:
     path.parent.mkdir(parents=True, exist_ok=True)
     write_whole(path, json.dumps(data, indent=2) + "\n")
     return Done("hook", "written", path, AFTER_HOOK.get(agent, ""))
+
+
+def _opencode_plugin(path: Path) -> Done:
+    """Copy the shipped plugin in. One Contexer wrote (its first line says so) is brought up to date; another is not touched."""
+    shipped = (files("contexer.integrations") / OPENCODE_PLUGIN_FILE).read_text(encoding="utf-8")
+    note = AFTER_HOOK["opencode"]
+    if path.exists():
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            return Done("hook", "unreadable", path)
+        if not text.startswith(OPENCODE_PLUGIN_MARK):
+            return Done("hook", "foreign", path, "To have Contexer install its plugin, move that file away and run init again.")
+        if text == shipped:
+            return Done("hook", "present", path, note)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_whole(path, shipped)
+    return Done("hook", "written", path, note)
 
 
 def _has_ours(stop: list[object]) -> bool:

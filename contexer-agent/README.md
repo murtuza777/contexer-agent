@@ -107,8 +107,8 @@ contexer init --agent claude-code   # or: codex, opencode
 
 | | Claude Code | Codex | OpenCode |
 | --- | --- | --- | --- |
-| MCP server | `.mcp.json` | `.codex/config.toml` | you run `opencode mcp add` |
-| Stop hook | `.claude/settings.json` | `.codex/hooks.json` | none: it cannot refuse a stop |
+| MCP server | `.mcp.json` | `.codex/config.toml` | `opencode.json` |
+| Stop hook | `.claude/settings.json` | `.codex/hooks.json` | a plugin: `.opencode/plugins/contexer.js` |
 | Instructions | `.claude/skills/contexer/SKILL.md` | `AGENTS.md` | `AGENTS.md` |
 
 What you already have in those files is kept, each thing is added once,
@@ -176,7 +176,7 @@ The hook never approves, edits or skips a check, and writes only under
 | --- | --- |
 | Claude Code | Yes |
 | Codex | Yes, once you have trusted the hook (`/hooks` in Codex) |
-| OpenCode | No: it has no hook that can refuse a stop. Use `contexer mcp` and ask it to call `contexer_verify` |
+| OpenCode | Not a stop, but the same effect: Contexer's plugin replays the checks when a session goes idle and sends a failure into that session as its next prompt |
 
 ## Project files
 
