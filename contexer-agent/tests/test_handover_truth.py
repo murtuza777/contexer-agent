@@ -29,12 +29,16 @@ from contexer.evidence.report import render_report
 from contexer.gate.models import AgentRunSummary, ContractOutcome, GateDecision, RunResult
 from contexer.github.handoff import HandoffError, _commit_message, hand_off, plan_handoff, pull_request_body
 from contexer.github.status import status_description
+from contexer.graph import facts
+from contexer.verification.checks import CheckResult
+from contexer.verification.models import CriterionResult, VerificationResult
 from tests.loop_helpers import CONTRACT_ID, GOOD_JS, copy_todo
 from tests.test_handoff import FakeGitHub
 
 STALE = ["signin/form-shows", "signin/wrong-password", "signin/forgot-link"]
 _ALL = re.compile(r"\ball\b", re.IGNORECASE)
 _CLOSES = re.compile(r"\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b[\s:]*(\S+)?#\d", re.IGNORECASE)
+SIGNED_IN = 'it started signed in with the [auth] account: if the check is about a signed-out visitor, give it "login": false and approve it again'
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -273,3 +277,62 @@ def test_the_run_command_says_what_the_plan_warns_of_before_it_starts(local_only
     out = " ".join(re.sub(r"\x1b\[[0-9;]*m", "", result.output).split())
     assert result.exit_code == 2, result.output
     assert "local-only has 1 commit that origin does not have" in out and "git push origin local-only" in out
+
+
+# -- 3. the warning about earlier failing checks says why ---------------------------------------------
+
+
+def _failed(check_id: str, *, redirect: str = "", advice: str = "", got: str = "nothing") -> CriterionResult:
+    result = CheckResult(criterion_id=check_id, passed=False, redirect=redirect, redirect_advice=advice)
+    evidence = f'expected text "Sign in", got {got}'
+    return CriterionResult(criterion_id=check_id, description=check_id, passed=False, evidence=evidence, method="assertion", check_result=result)
+
+
+def _baseline(rows: dict[str, list[CriterionResult]]) -> RunResult:
+    held = [
+        ContractOutcome(contract=Contract(id=cid, goal="g"), verification=VerificationResult(passed=False, criteria_results=results))
+        for cid, results in rows.items()
+    ]
+    return RunResult(run_id="r1/baseline", project_dir=".", started_at="", decision=GateDecision(outcome="fail"), contracts=held)
+
+
+def test_three_checks_that_failed_for_one_reason_print_the_reason_once() -> None:
+    moved = {"redirect": "from /login to /app", "advice": SIGNED_IN}
+    result = _baseline({"signin": [_failed("form-shows", **moved), _failed("wrong-password", **moved), _failed("forgot-link", **moved)]})
+    passed, failing = facts.baseline_checks(result)
+    assert passed == [] and failing == STALE
+    line = facts.already_failing_line(result)
+    assert line.startswith("3 earlier checks were already failing before this change: " + ", ".join(STALE))
+    assert "not counted against it, and not proven" in line
+    assert line.count("the app sent the browser from /login to /app before the check did anything there") == 1
+    assert line.count(SIGNED_IN) == 1
+    assert len(line) < 520  # one line a person reads, not the evidence file
+
+
+def test_two_reasons_are_each_said_once_with_the_checks_they_are_about() -> None:
+    moved = {"redirect": "from /login to /app", "advice": SIGNED_IN}
+    result = _baseline({
+        "signin": [_failed("form-shows", **moved), _failed("wrong-password", **moved)],
+        "cart": [_failed("total", got='"3 items"')],
+    })  # fmt: skip
+    line = facts.already_failing_line(result)
+    assert line.count(SIGNED_IN) == 1 and line.count('got "3 items"') == 1
+    why = line.split("Why: ", 1)[1]
+    assert why.index("signin/form-shows, signin/wrong-password") < why.index("cart/total")  # the reason most checks share comes first
+    assert why.index(SIGNED_IN) < why.index("signin/form-shows, signin/wrong-password") < why.index('got "3 items"')
+
+
+def test_many_different_reasons_are_cut_short_and_the_evidence_file_is_named() -> None:
+    result = _baseline({"old": [_failed(f"check-{n}", got=f'"{n} left"') for n in range(6)]})
+    line = facts.already_failing_line(result)
+    assert line.startswith("6 earlier checks were already failing before this change")
+    assert line.count("expected text") == 3 and "3 more" in line and "baseline/run-result.json" in line
+
+
+def test_a_check_that_passed_or_was_only_judged_is_not_among_them() -> None:
+    judged = CriterionResult(criterion_id="looks-right", description="d", passed=False, method="judgment")
+    held = CriterionResult(criterion_id="loads", description="d", passed=True, method="assertion")
+    result = _baseline({"old": [judged, held, _failed("total")]})
+    assert facts.baseline_checks(result) == (["old/loads"], ["old/total"])
+    assert facts.already_failing_line(result).startswith("1 earlier check was already failing before this change: old/total. It is not counted")
+    assert facts.already_failing_line(_baseline({"old": [held]})) == ""
