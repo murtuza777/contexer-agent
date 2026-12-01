@@ -14,6 +14,21 @@ whether the Diagnoser's lead is in the prompt. With ``repair_only`` the first
 turn gives the agent the whole job and tells it to change nothing yet, so the
 checks fail on the seeded bug and every fix is a repair, in the session that
 already knows the job.
+
+Arms (EVAL-2). Does Contexer make a cheap coding model deliver what otherwise needs a bigger one, and what
+does each part of the loop add? ``arm`` runs the same bugs under one of four configurations of the product's
+own :class:`RunSettings`, all scored the same way (the contract replayed by code at the end):
+
+* ``alone``: one coding turn with the goal (the run's first instruction, with no Planner brief), and
+  nothing else: no repair round, no Triage, no Diagnoser, no review.
+* ``rules``: the repair rounds, decided by the fixed rules (no model for Contexer's agents), no brief, no review.
+* ``agents``: the loop a user with a model gets: the Planner's brief, Triage, the Diagnoser and the review
+  (a review only reads a passing attempt and can never take the pass away, so it changes attempts, time
+  and tokens, never "fixed").
+* ``ladder``: ``agents`` and a second coding model the run switches to, by the product's rule.
+
+With no arm the run is the one this suite has always made (no brief, the review on, Contexer's agents on
+whatever model is configured, or the rules), and so is its report.
 """
 
 from __future__ import annotations
@@ -60,6 +75,8 @@ class RepairRun(BaseModel):
     tokens_out: int = 0
     crew_cost_usd: float | None = None
     error: str = ""
+    # The first attempt made on the second coding model (the ladder arm); None when the run never switched.
+    escalated_at: int | None = None
 
 
 class RepairScore(BaseModel):
@@ -71,12 +88,30 @@ class RepairScore(BaseModel):
     seconds: float = 0.0
     # The coding agent's cost over the runs that reported one; None when none did.
     cost_usd: float | None = None
+    # Runs that switched to the second coding model, and how many of those ended fixed (the ladder arm).
+    switched: int = 0
+    switched_fixed: int = 0
+
+
+ARMS = ("alone", "rules", "agents", "ladder")
+
+# What a report of an arm has and a report of the suite's default run does not: left out of the default's
+# JSON, so that report is the one this suite has always written.
+_ARM_FIELDS = {"arm", "arm_settings", "coding_model", "escalate_model"}
+_ARM_RUN_FIELDS = {"escalated_at"}
+_ARM_SCORE_FIELDS = {"switched", "switched_fixed"}
 
 
 class RepairReport(BaseModel):
     suite: str = "repair"
     agent: str = ""
     crew_model: str = ""
+    # The arm (EVAL-2), empty for the suite's default run; the settings that define it; the coding model and
+    # the second one (empty: the agent's own default, or no second model).
+    arm: str = ""
+    arm_settings: dict[str, Any] = Field(default_factory=dict)
+    coding_model: str = ""
+    escalate_model: str = ""
     repair_only: bool = False
     rounds: int = 2
     # Runs of each bug. The score counts runs.
@@ -103,6 +138,31 @@ class RepairReport(BaseModel):
             "cost of Contexer's agents": Spend.of_costs(r.crew_cost_usd for r in self.runs),
         }
 
+    def means(self) -> dict[str, str]:
+        """Attempts and seconds per run: what ``--compare`` sets beside the other report's."""
+        n = len(self.runs)
+        if not n:
+            return {}
+        return {
+            "attempts per run": f"{sum(r.attempts for r in self.runs) / n:.2f}",
+            "seconds per run": f"{sum(r.duration_seconds for r in self.runs) / n:.1f}",
+        }
+
+    def label(self) -> str:
+        """The arm and the models, for ``--compare``: ``ladder, coding model X, second model Y``."""
+        parts = [self.arm or "default (no --arm)", f"coding model {self.coding_model or self.agent or 'unknown'}"]
+        if self.escalate_model:
+            parts.append(f"second model {self.escalate_model}")
+        parts.append(f"Contexer's agents {self.crew_model or 'off (the rules decide)'}")
+        return ", ".join(parts)
+
+    def to_json(self) -> str:
+        """The report as ``--out`` writes it. Without an arm, exactly the fields the suite always wrote."""
+        if self.arm:
+            return self.model_dump_json(indent=2)
+        exclude: Any = {**dict.fromkeys(_ARM_FIELDS, True), "score": _ARM_SCORE_FIELDS, "runs": {"__all__": _ARM_RUN_FIELDS}}
+        return self.model_dump_json(indent=2, exclude=exclude)
+
 
 async def run_repair_bench(
     fixtures_root: Path,
@@ -119,14 +179,23 @@ async def run_repair_bench(
     crew_tokens: int | None = None,
     runner: CheckRunner | None = None,
     on_run: Callable[[RepairRun], None] | None = None,
+    arm: str | None = None,
+    make_escalation: Callable[[], CodingAgentAdapter] | None = None,
+    escalate_after: int = 2,
 ) -> RepairReport:
     """Run every chosen bug, ``repeats`` times over. ``make_agent`` is called once per run, for a clean session.
 
     ``sample`` runs only that many of the bugs ``only`` and ``bugs`` left, the same ones every time and
     spread over the apps (:func:`sampled`). ``limit`` takes the first bugs instead, so the two are not combined.
+
+    ``arm`` is one of :data:`ARMS` (see the module's docstring); None is the suite's default run.
+    ``make_escalation`` makes the same coding agent on the second model, once per run (the ladder arm), and
+    ``escalate_after`` is the product's count (``run_resources.escalate_after_for``), worked out by the caller.
     """
     if sample is not None and limit is not None:
         raise ValueError("--sample and --limit both cut the suite down: use --sample (spread over the apps) or --limit (the first bugs)")
+    settings = arm_settings(arm, rounds, repair_only, escalate_after)
+    _check_arm(arm, repair_only, model, make_escalation)
     apps = discover(Path(fixtures_root), only)
     chosen = [(app, bug) for app in apps for bug in app.bugs]
     if bugs:
@@ -139,18 +208,26 @@ async def run_repair_bench(
         chosen = chosen[:limit]
 
     started = time.monotonic()
-    report = RepairReport(repair_only=repair_only, rounds=rounds, repeats=repeats)
+    report = RepairReport(repair_only=repair_only, rounds=rounds if arm != "alone" else 0, repeats=repeats)
+    if arm is not None:
+        report.arm = arm
+        report.arm_settings = {
+            "max_repair_rounds": settings.max_repair_rounds,
+            "plan": settings.plan,
+            "review": settings.review,
+            "crew": "on" if model is not None else "off",
+        }
+        if arm == "ladder":
+            report.arm_settings["escalate_after"] = settings.escalate_after
     if sample is not None and sample < len(chosen):
         chosen = sampled(chosen, sample)
         report.sample, report.cases = sample, [f"{app.name}/{bug.name}" for app, bug in chosen]
-    # No Planner: this suite measures the repair loop, and its published numbers were made without a brief.
-    settings = RunSettings(max_repair_rounds=rounds + (1 if repair_only else 0), replay_others=False, plan=False)
     workspaces: dict[str, Workspace] = {}
     try:
         # One whole pass after another, so what changes over the hours of a run touches every bug alike.
         for repeat, (app, bug) in ((r, pair) for r in range(repeats) for pair in chosen):
             workspace = workspaces.setdefault(app.name, Workspace(app))
-            run = await _one(app, bug, workspace, make_agent, settings, repair_only, model, crew_tokens, runner)
+            run = await _one(app, bug, workspace, make_agent, settings, repair_only, model, crew_tokens, runner, make_escalation)
             run.repeat = repeat
             report.runs.append(run)
             if on_run is not None:
@@ -161,6 +238,42 @@ async def run_repair_bench(
     report.score = _score(report.runs, repair_only)
     report.duration_seconds = time.monotonic() - started
     return report
+
+
+def arm_settings(arm: str | None, rounds: int, repair_only: bool, escalate_after: int = 2) -> RunSettings:
+    """The product's run settings that make an arm. None: the suite's default run, as it always was."""
+    repair_rounds = rounds + (1 if repair_only else 0)
+    if arm is None:
+        # No Planner: this suite measures the repair loop, and its published numbers were made without a brief.
+        return RunSettings(max_repair_rounds=repair_rounds, replay_others=False, plan=False)
+    if arm not in ARMS:
+        raise ValueError(f"no arm named '{arm}': choose {', '.join(ARMS)}")
+    if arm == "alone":
+        # No repair round: the first attempt is the last, so neither Triage nor the Diagnoser is ever reached.
+        return RunSettings(max_repair_rounds=0, replay_others=False, plan=False, review=False)
+    if arm == "rules":
+        return RunSettings(max_repair_rounds=repair_rounds, replay_others=False, plan=False, review=False)
+    return RunSettings(
+        max_repair_rounds=repair_rounds,
+        replay_others=False,
+        plan=True,
+        review=True,
+        escalate_after=escalate_after if arm == "ladder" else RunSettings().escalate_after,
+    )
+
+
+def _check_arm(arm: str | None, repair_only: bool, model: BaseChatModel | None, make_escalation: Callable[[], Any] | None) -> None:
+    """Refuse what would make an arm something other than what its name says."""
+    if arm in ("alone", "rules") and model is not None:
+        raise ValueError(f"the {arm} arm runs with no model for Contexer's own agents: the rules decide")
+    if arm in ("agents", "ladder") and model is None:
+        raise ValueError(f"the {arm} arm needs a model for Contexer's own agents: run `contexer setup`")
+    if arm == "alone" and repair_only:
+        raise ValueError("--repair-only gives the first turn nothing to do, and the alone arm has only that turn")
+    if arm == "ladder" and make_escalation is None:
+        raise ValueError("the ladder arm needs a second model: --escalate-model")
+    if arm != "ladder" and make_escalation is not None:
+        raise ValueError("a second coding model belongs to the ladder arm (--arm ladder)")
 
 
 def sampled(chosen: list[tuple[FixtureApp, Variant]], n: int) -> list[tuple[FixtureApp, Variant]]:
@@ -180,20 +293,24 @@ async def _one(
     model: BaseChatModel | None,
     crew_tokens: int | None,
     runner: CheckRunner | None,
+    make_escalation: Callable[[], CodingAgentAdapter] | None = None,
 ) -> RepairRun:
     run = RepairRun(app=app.name, bug=bug.name)
     started = time.monotonic()
     project = workspace.materialise(bug.overlay)  # the good app, the bug on top, and nothing of the last run
     agent: CodingAgentAdapter | None = None
+    second: CodingAgentAdapter | None = None
     try:
         agent = make_agent()
+        second = make_escalation() if make_escalation is not None else None
         driven: CodingAgentAdapter = _ReadsFirst(agent) if repair_only else agent
         contract = next((c for c in app.contracts if c.status == "approved"), None)
         if contract is None:
             raise ValueError(f"{app.name} has no approved contract")
         budget = Budget(max_tokens=crew_tokens) if crew_tokens else None
-        controller = GraphController(project, driven, settings, runner=runner, model=model, budget=budget)
+        controller = GraphController(project, driven, settings, runner=runner, model=model, budget=budget, escalation=second)
         outcome: RunOutcome = await controller.run(contract)
+        run.escalated_at = outcome.escalated_at
         run.terminal = outcome.terminal
         run.fixed = outcome.terminal == "succeeded"
         run.attempts = len(outcome.attempts)
@@ -210,6 +327,8 @@ async def _one(
     finally:
         if agent is not None:
             agent.close()
+        if second is not None:
+            second.close()
     run.duration_seconds = time.monotonic() - started
     return run
 
@@ -248,7 +367,13 @@ def _score(mine: list[RepairRun], repair_only: bool) -> RepairScore:
         attempts=sum(r.attempts for r in mine),
         seconds=sum(r.duration_seconds for r in mine),
         cost_usd=Spend.of_costs(r.cost_usd for r in mine).total,
+        switched=sum(r.escalated_at is not None for r in mine),
+        switched_fixed=sum(r.fixed and r.escalated_at is not None for r in mine),
     )
+
+
+def switch_line(score: RepairScore) -> str:
+    return f"Switched to the second model in {score.switched} of {score.bugs} run(s); {score.switched_fixed} of those ended fixed."
 
 
 def results_markdown(report: RepairReport) -> str:
@@ -257,6 +382,8 @@ def results_markdown(report: RepairReport) -> str:
         f"Coding agent: {report.agent or 'unknown'}. Contexer's own agents: "
         f"{report.crew_model or 'none (the rules decide)'}. Up to {report.rounds} repair round(s) per bug."
     ]
+    if report.arm:
+        lines.append(f"Arm: {report.label()}. Settings: {', '.join(f'{k} {v}' for k, v in report.arm_settings.items())}.")
     if report.repair_only:
         lines.append(
             "Repair only: the first turn gave the agent the job and told it to change nothing, so every fix "
@@ -274,6 +401,8 @@ def results_markdown(report: RepairReport) -> str:
         "",
         f"Tokens and cost (totals and plain means per run, no interval): {sentence(report.spend())}.",
     ]
+    if report.arm == "ladder":
+        lines += ["", switch_line(s)]
     lines += sample_line(report.sample, report.cases)
     if report.repeats > 1:
         lines += ["", f"Each bug ran {report.repeats} times; the table counts runs."]
