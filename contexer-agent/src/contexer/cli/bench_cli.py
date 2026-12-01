@@ -43,8 +43,11 @@ def bench(
     ),
     app: list[str] = typer.Option([], "--app", help="Only these fixture apps (repeatable)."),
     out: Path | None = typer.Option(None, "--out", help="Write the full report as JSON."),
-    compare: Path | None = typer.Option(
-        None, "--compare", help="A report --out wrote earlier for the same suite: say which rates differ from it, and which cannot be told apart."
+    compare: list[Path] = typer.Option(
+        [],
+        "--compare",
+        help="A report --out wrote earlier for the same suite: say which rates differ from it, and which cannot be told apart. "
+        "Given twice, nothing runs: the second report is compared with the first.",
     ),
     live: bool = typer.Option(False, "--live", help="Score contracts the LLM compiles from each goal instead."),
     suite: str = typer.Option(
@@ -71,11 +74,36 @@ def bench(
         False, "--repair-only", help="Repair suite: the first turn changes nothing, so every fix is a repair."
     ),
     steps: int | None = typer.Option(None, "--steps", min=1, help="Tester suite: the most model calls per app variant."),
+    arm: str | None = typer.Option(
+        None,
+        "--arm",
+        help="Repair suite: alone (one coding turn, nothing else), rules (repair rounds decided by rules), "
+        "agents (the Planner, Triage, the Diagnoser and the review on your model), ladder (agents and --escalate-model). "
+        "Without it, the suite's usual run.",
+    ),
+    escalate_model: str | None = typer.Option(
+        None, "--escalate-model", help="Repair suite, --arm ladder: the second coding model the run switches to."
+    ),
+    escalate_after: int | None = typer.Option(
+        None,
+        "--escalate-after",
+        min=1,
+        help="Repair suite, --arm ladder: repairs in a row that do not help before the switch (default: as contexer run decides).",
+    ),
 ) -> None:
     """Run the seeded-bug benchmark against every fixture app."""
     console = Console()
     if suite not in ("gate", "tester", "repair", "reviewer"):
         raise typer.BadParameter(f"unknown suite '{suite}': choose gate, tester, repair or reviewer", param_hint="--suite")
+    if len(compare) > 2:
+        raise typer.BadParameter("--compare takes one report (compared with this run) or two (compared with each other)", param_hint="--compare")
+    if len(compare) == 2:
+        # Nothing runs: two reports already written, the second set against the first.
+        then, now = (_earlier_report(path, suite) for path in compare)
+        _print_rates(console, now, _Earlier(compare[0], then), now_name="This report")
+        return
+    if suite != "repair" and (arm or escalate_model or escalate_after):
+        raise typer.BadParameter("--arm, --escalate-model and --escalate-after belong to the repair suite", param_hint="--arm")
     root = fixtures or _default_fixtures()
     if not root.is_dir():
         raise typer.BadParameter(
@@ -92,13 +120,16 @@ def bench(
         )
 
     # Read before anything runs: a wrong path must not be found out after the benchmark.
-    earlier = _Earlier(compare, _earlier_report(compare, suite)) if compare is not None else None
+    earlier = _Earlier(compare[0], _earlier_report(compare[0], suite)) if compare else None
 
     if suite == "reviewer":
         _bench_reviewer(console, root, app, out, agent, repeats or 1, earlier, sample)
         return
     if suite == "repair":
-        _bench_repair(console, root, app, out, agent, model, bug, limit, rounds, repair_only, repeats or 1, earlier, sample)
+        _bench_repair(
+            console, root, app, out, agent, model, bug, limit, rounds, repair_only, repeats or 1, earlier, sample,
+            _Arm(arm, escalate_model, escalate_after),
+        )  # fmt: skip
         return
     if suite == "tester":
         if live:
@@ -211,11 +242,20 @@ def _earlier_report(path: Path, suite: str) -> Any:
         raise refuse(f"is not a report of the {suite} suite: {exc.errors()[0]['msg']}") from exc
 
 
-def _print_rates(console: Console, report: Any, earlier: _Earlier | None) -> None:
+class _Arm(NamedTuple):
+    """The repair suite's ``--arm`` and the second model that goes with the ladder."""
+
+    name: str | None = None
+    escalate_model: str | None = None
+    escalate_after: int | None = None
+
+
+def _print_rates(console: Console, report: Any, earlier: _Earlier | None, now_name: str = "This run") -> None:
     """Each headline count as a rate with its interval, and how it stands against an earlier report.
 
     The suites that call a model also say what the run spent: totals and plain means per run. A sample
     is compared only with the same sample; anything else is said to be not compared, with no difference.
+    Two repair reports are each named by their arm and models, since comparing arms and models is the point.
     """
     rates: dict[str, Rate] = report.rates()
     spend = report.spend() if hasattr(report, "spend") else {}
@@ -228,16 +268,22 @@ def _print_rates(console: Console, report: Any, earlier: _Earlier | None) -> Non
         return
     term.section(console, "Compared with", term.path(earlier.path))
     then = earlier.report
+    if hasattr(report, "label") and hasattr(then, "label"):
+        console.print(f"  {now_name}: {escape(report.label())}")
+        console.print(f"  That report: {escape(then.label())}")
     why = unlike(_sample(report), _cases(report), _sample(then), _cases(then))
     if why:
         term.fields(console, [("not compared", escape(why))])
         return
     was_rates: dict[str, Rate] = then.rates()
     was_spend = then.spend() if hasattr(then, "spend") else {}
+    means: dict[str, str] = report.means() if hasattr(report, "means") else {}
+    was_means: dict[str, str] = then.means() if hasattr(then, "means") else {}
     term.fields(
         console,
         [
             *((name, escape(f"was {was_rates[name].text()}: {compare_rates(rate, was_rates[name])}")) for name, rate in rates.items()),
+            *((name, escape(f"{mean}; was {was_means[name]}")) for name, mean in means.items() if name in was_means),
             *((name, escape(f"{used.text()}; was {was_spend[name].text()}")) for name, used in spend.items() if name in was_spend),
         ],
     )
@@ -397,21 +443,41 @@ def _bench_repair(
     repeats: int = 1,
     earlier: _Earlier | None = None,
     sample: int | None = None,
+    arm: _Arm = _Arm(),
 ) -> None:
     from contexer.agents import create_agent
-    from contexer.bench.repair import RepairRun, results_markdown, run_repair_bench
+    from contexer.bench.repair import ARMS, RepairRun, results_markdown, run_repair_bench, switch_line
     from contexer.cli import run_cli
     from contexer.config.project import load_project_env
     from contexer.llm.chat import describe_model
 
     if agent == "stub":
         raise typer.BadParameter("the repair suite needs a coding agent: --agent claude-code, codex or opencode", param_hint="--agent")
+    if arm.name is not None and arm.name not in ARMS:
+        raise typer.BadParameter(f"no arm named '{arm.name}': choose {', '.join(ARMS)}", param_hint="--arm")
+    if arm.name != "ladder" and (arm.escalate_model or arm.escalate_after):
+        raise typer.BadParameter("--escalate-model and --escalate-after belong to --arm ladder", param_hint="--escalate-model")
+    if arm.name == "ladder" and not arm.escalate_model:
+        raise typer.BadParameter("--arm ladder needs the second coding model: --escalate-model MODEL", param_hint="--arm")
+    if arm.name == "alone" and repair_only:
+        raise typer.BadParameter(
+            "--repair-only gives the first turn nothing to do, and --arm alone has only that turn", param_hint="--repair-only"
+        )
     try:
         create_agent(agent, model).close()  # refuse a name or a turns file that cannot work before anything runs
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="--agent") from exc
     load_project_env(Path.cwd())
-    crew = run_cli.crew_model(Path.cwd())
+    # alone and rules withhold the model of Contexer's own agents; agents and ladder cannot run without it.
+    crew = None if arm.name in ("alone", "rules") else run_cli.crew_model(Path.cwd())
+    if arm.name in ("agents", "ladder") and crew is None:
+        raise typer.BadParameter(
+            f"--arm {arm.name} needs a model for Contexer's own agents: run `contexer setup`, or set a model key", param_hint="--arm"
+        )
+    make_escalation = None
+    escalate_after = 2
+    if arm.name == "ladder":
+        make_escalation, escalate_after = _ladder(agent, model, arm, rounds + (1 if repair_only else 0))
 
     def progress(run: RepairRun) -> None:
         mark = "[green]fixed[/]" if run.fixed else f"[red]{escape(run.terminal)}[/]"
@@ -423,6 +489,8 @@ def _bench_repair(
         )
 
     mode = "repair only" if repair_only else "from the first turn"
+    if arm.name is not None:
+        mode += f" · arm {arm.name}" + (f" (then {arm.escalate_model})" if arm.escalate_model else "")
     term.header(console, "bench", f"{term.path(root)} · repair suite · {agent} · {mode}")
     try:
         report = asyncio.run(
@@ -438,12 +506,17 @@ def _bench_repair(
                 repeats=repeats,
                 model=crew,
                 on_run=progress,
+                arm=arm.name,
+                make_escalation=make_escalation,
+                escalate_after=escalate_after,
             )
         )
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     report.agent = f"{agent} ({model})" if model else agent
     report.crew_model = describe_model(crew) if crew is not None else ""
+    report.coding_model = model or ""
+    report.escalate_model = arm.escalate_model or ""
 
     table = Table(title="Repair benchmark", show_lines=False)
     for column in ("Bugs", "Fixed", "First try", "After a repair", "Attempts", "Minutes", "Agent cost"):
@@ -460,13 +533,45 @@ def _bench_repair(
     )
     console.print()
     console.print(table)
+    if arm.name == "ladder":
+        console.print(switch_line(score))
     _sample_note(console, report)
     _print_rates(console, report, earlier)
     if out:
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+        out.write_text(report.to_json(), encoding="utf-8")
         out.with_suffix(".md").write_text(results_markdown(report), encoding="utf-8")
         console.print(f"[dim]Report written to {escape(str(out))} and {escape(str(out.with_suffix('.md')))}[/]")
+
+
+def _ladder(agent: str, model: str | None, arm: _Arm, repair_rounds: int) -> tuple[Any, int]:
+    """What makes the second coding agent for each run, and after how many repairs the run switches to it.
+
+    Both as ``contexer run`` decides them from ``[agent] escalate_model`` and ``escalate_after``: a pair the
+    product would refuse is refused here, before anything runs.
+    """
+    from contexer.agents import CodingAgentAdapter, create_agent
+    from contexer.cli.run_resources import EscalationRefused, escalate_after_for, escalation_agent
+    from contexer.config.project import AgentSettings
+
+    second_model = arm.escalate_model
+    assert second_model is not None
+    pair = AgentSettings(escalate_model=second_model, escalate_after=arm.escalate_after)
+    first = create_agent(agent, model)
+    try:
+        second = escalation_agent(pair, agent, first, rounds=repair_rounds)
+        after = escalate_after_for(pair, repair_rounds)
+    except EscalationRefused as exc:
+        raise typer.BadParameter(str(exc), param_hint="--escalate-model") from exc
+    finally:
+        first.close()
+    if second is not None:
+        second.close()
+
+    def make() -> CodingAgentAdapter:
+        return create_agent(agent, second_model)
+
+    return make, after
 
 
 def _tester_line(run: object, bugs_numbered: bool = False) -> str:
