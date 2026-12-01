@@ -15,6 +15,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from contexer.contract.coverage import expects
 from contexer.verification.models import AcceptanceCriterion, GoalAnalysis
 
 CONTRACT_VERSION = 1
@@ -31,6 +32,17 @@ class Approval(BaseModel):
     sha256: str
 
 
+class Unchecked(BaseModel):
+    """A sentence the goal states in quotes that no check expects (``contract/coverage.py`` finds them)."""
+
+    sentence: str
+    # Why the Intent agent wrote no check for it, in its words. Advice: code decided the sentence is unchecked.
+    reason: str = ""
+
+    def line(self) -> str:
+        return f'"{self.sentence}"' + (f" (the Intent agent's reason: {self.reason})" if self.reason else "")
+
+
 class Contract(BaseModel):
     """A goal and the acceptance criteria that define it as done."""
 
@@ -45,16 +57,26 @@ class Contract(BaseModel):
     # Where the goal's words came from when a person did not type them to Contexer, e.g. "GitHub issue #7".
     # Such a goal is quoted as data in every prompt (crew/untrusted.py: quoted_goal). Not part of what is approved.
     origin: str = ""
+    # What the goal states in quotes and no check expected when the checks were drafted. Shown with the checks
+    # before approval and in the run's last line, so "every check proven" is never read as "the whole goal".
+    unchecked: list[Unchecked] = Field(default_factory=list)
     approval: Approval | None = None
 
     # -- identity -------------------------------------------------------------
 
     def content_hash(self) -> str:
-        """SHA-256 of the canonical goal and criteria; what an approval covers."""
-        payload = {
+        """SHA-256 of the canonical goal and criteria; what an approval covers.
+
+        The unchecked sentences are covered too when there are any: a person approved the checks knowing
+        what they leave out, and taking a sentence off the list afterwards is a change. A contract with
+        none hashes as it did before the list existed, so every earlier approval still verifies.
+        """
+        payload: dict[str, Any] = {
             "goal": self.goal,
             "criteria": [_criterion_payload(c) for c in self.criteria],
         }
+        if self.unchecked:
+            payload["unchecked"] = [u.sentence for u in self.unchecked]
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -92,8 +114,19 @@ class Contract(BaseModel):
     def to_file_dict(self) -> dict[str, Any]:
         """JSON-ready dict in the on-disk format (DSL aliases, no nulls inside checks)."""
         data = self.model_dump(mode="json", exclude={"criteria"})
+        if not self.unchecked:
+            del data["unchecked"]  # a contract with nothing unchecked is the file it always was
         data["criteria"] = [_criterion_payload(c) for c in self.criteria]
         return data
+
+    def still_unchecked(self) -> list[Unchecked]:
+        """The unchecked sentences no check expects now: a check added by hand takes its sentence off."""
+        checks = [c.check for c in self.criteria]
+        return [u for u in self.unchecked if not expects(checks, u.sentence)]
+
+    def unchecked_lines(self) -> list[str]:
+        """One line for each sentence still unchecked, with the Intent agent's reason when it gave one."""
+        return [u.line() for u in self.still_unchecked()]
 
     def describe_lines(self) -> list[str]:
         """Human-readable checklist, one criterion per line plus its check."""
@@ -104,6 +137,16 @@ class Contract(BaseModel):
             if c.check:
                 lines.extend(f"    {line}" for line in c.check.describe_lines())
         return lines
+
+
+UNCHECKED_HEADING = "Stated in the goal, checked by nothing:"
+
+
+def unchecked_line(count: int) -> str:
+    """What a result says next to "every check proven" when the goal states more than the checks expect."""
+    if count == 1:
+        return "1 sentence the goal states is checked by nothing."
+    return f"{count} sentences the goal states are checked by nothing."
 
 
 def _criterion_payload(criterion: AcceptanceCriterion) -> dict[str, Any]:
