@@ -600,6 +600,26 @@ INT-2 → DX-1 → DX-3 → DOC-1 → REL-11. BRIEF-1 runs beside INT-1.
   failed runs for each arm, over five repeats, in `bench/RESULTS.md`.
   This decides the positioning in [roadmap.md](roadmap.md) §1.
 
+- **Arms built 2026-12-01; the comparison is not made.** `--arm
+  alone|rules|agents|ladder` on the repair suite (`bench/repair.py:
+  arm_settings`), each built from the product's own settings: `alone` is one
+  coding turn with no repair round, brief, agent or review; `rules` adds the
+  repair rounds decided by rules; `agents` adds the brief, Triage, the
+  Diagnoser and the review; `ladder` adds a second coding model. The default
+  run is unchanged and is none of the four (no brief, the review on).
+  `--compare` given twice compares two reports. First live run, OpenCode on
+  Azure `DeepSeek-V4.1-Flash-1017`, the default run: 46 of 46 fixed, all on
+  the first coding turn, 33 minutes
+  ([results](../../bench/repair-results/opencode-azure-deepseek-v4.1-flash.md)).
+  That shows a cheap model driven by Contexer fixes what `gpt-5.4` fixed; it
+  does not show that Contexer helped, because no repair was needed. The arms
+  were not run on it: all four would score alike. Open: the Accept line is
+  not met; it needs a coding model weak enough to miss some bugs on its
+  first turn (the owner is deploying smaller ones), or harder tasks than
+  this suite has; `[agents.*]` per-agent models are not applied in the
+  suite; OpenCode reports no tokens or cost for the coding agent; OpenCode's
+  free models did not answer from the command line in two tries.
+
 ### EVAL-3 Repeats and intervals
 - **Type.** Evaluation. **Priority.** P1. **Effort.** S.
 - **Do.** `--repeats N` on every suite; results report a rate with a
@@ -920,6 +940,45 @@ an agent a person is already using calls Contexer (not built).
   bug: told only to reply "done", the agent was refused once, fixed
   `app.js`, and the second replay passed (6 turns). Open: no run inside
   Codex; the hook command assumes `contexer` is on the agent's PATH.
+  Since 2026-12-01 OpenCode is held too, by a plugin that sends the
+  failure back as the next prompt (`INT-3`).
+
+### INT-3 OpenCode as the top layer
+- **Type.** Integration. **Priority.** P1. **Effort.** M. **Depends on.**
+  INT-1, INT-2.
+- **Problem.** `contexer init --agent opencode` wrote instructions only.
+  The MCP server was added by hand, and nothing held OpenCode to the
+  checks: `INT-2` found no hook that can refuse a stop.
+- **Do.** Register the MCP server in the project's `opencode.json`. Install
+  a project plugin that, when a session goes idle, runs the stop check and
+  sends a failure into the same session as the next prompt, with the same
+  cap of three as the hook.
+- **Accept.** In a project with an approved contract and a seeded bug,
+  OpenCode is sent the failure after its first "done" and fixes it
+  without the person typing anything; with no failing check nothing is
+  sent.
+- **Built 2026-12-01.** `integrations/agent_setup.py` merges `mcp.contexer`
+  into `opencode.json` (a file with comments is left alone and the block
+  printed) and installs `.opencode/plugins/contexer.js`
+  (`integrations/opencode_plugin.js`, shipped in the package). The plugin
+  runs `contexer hook stop --agent opencode`, which prints one JSON object
+  from the same decision the Claude Code hook makes
+  (`integrations/stop_hook.py`), and sends a refusal with
+  `client.session.promptAsync`. It skips a sub-agent's session and a turn
+  the person aborted. Acceptance run on OpenCode 1.4.3 with Azure
+  `DeepSeek-V4.1-Flash-1017` on the todo fixture with the count bug, asked
+  only to add a comment to `style.css`: with the MCP server and the
+  instructions the agent called `contexer_verify` itself, saw the failing
+  check and fixed the bug in one turn, and the plugin sent nothing; with the
+  plugin alone the agent said "Done.", was sent the failure about 20 seconds
+  later, fixed `app.js`, and was sent nothing more. Both through `opencode
+  serve`. Open: `opencode run` exits at the first idle, before the check
+  finishes, so the plugin cannot act there; one model and one fixture, once
+  each; the message after three tries and a sub-agent's session were not
+  seen live; a hung check on Windows is killed with `taskkill /T`, tested
+  with a fake only; an older `contexer` on the PATH that does not know
+  `--agent opencode` makes the plugin do nothing, silently; `contexer
+  doctor` reports no integration state for any agent.
 
 ### BRIEF-1 The first instruction is a brief, not a template
 - **Type.** Agent architecture. **Priority.** P1. **Effort.** M.

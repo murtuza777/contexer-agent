@@ -52,7 +52,7 @@ catches 40 of 40 with no false failure. The Tester, from a one-line intent,
 finds 25 of 40 on the seven apps it was developed on and 3 of 6 on an app
 written afterwards; that app first showed two false alarms in four runs,
 and none after a rule in code was added for them. A coding agent driven by
-Contexer (OpenCode on `gpt-5.4`) fixed 46 of 46. The Reviewer flagged 10 of
+Contexer (OpenCode on `gpt-5.4`, and on DeepSeek V4.1 Flash) fixed 46 of 46. The Reviewer flagged 10 of
 10 planted problems and raised one false high-severity note on 10 clean
 diffs.
 
