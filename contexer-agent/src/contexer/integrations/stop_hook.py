@@ -1,7 +1,8 @@
 """The stop hook: a coding agent may not end its turn while an approved check fails.
 
 An agent that may call a verifier may also not call it. A rule in a prompt is advice; a hook is code. The
-agent's own harness (Claude Code, Codex) runs ``contexer hook stop`` when the agent says it is done. This
+agent's own harness (Claude Code, Codex) runs ``contexer hook stop`` when the agent says it is done; in
+OpenCode, Contexer's plugin runs ``contexer hook stop --agent opencode`` when a session goes idle. This
 module replays the approved contracts and answers: let it stop, or keep it working with what the browser
 saw.
 
@@ -43,10 +44,14 @@ HOOK_TIMEOUT_SECONDS = 600
 
 @dataclass(frozen=True)
 class StopAnswer:
-    """Whether the agent must keep working, and what it (``block``) or the person (otherwise) is told."""
+    """Whether the agent must keep working, and what it (``block``) or the person (otherwise) is told.
+
+    ``gave_up``: the checks still fail but the cap on blocks in a row was reached, so the stop goes through.
+    """
 
     block: bool
     message: str = ""
+    gave_up: bool = False
 
 
 _ALLOW = StopAnswer(block=False)
@@ -87,8 +92,23 @@ def claude_code_output(answer: StopAnswer) -> str:
     return ""
 
 
-def main(raw: str, project_dir: str | Path | None, *, cwd_from_env: str = "", max_blocks: int = MAX_BLOCKS) -> str:
-    """The whole command: read the harness's JSON, decide, return what to print. Never raises."""
+def opencode_output(answer: StopAnswer) -> str:
+    """What the hook prints for Contexer's OpenCode plugin: one JSON object, always, even when all is well.
+
+    OpenCode has no stop to refuse. The plugin sends ``message`` into the session as its next prompt when
+    ``refuse`` is true, and shows it without starting the model otherwise.
+    """
+    return json.dumps({"refuse": answer.block, "message": answer.message, "gave_up": answer.gave_up})
+
+
+OUTPUTS: dict[str, Callable[[StopAnswer], str]] = {"claude-code": claude_code_output, "codex": claude_code_output, "opencode": opencode_output}
+
+
+def main(
+    raw: str, project_dir: str | Path | None, *, cwd_from_env: str = "", max_blocks: int = MAX_BLOCKS, agent: str = "claude-code"
+) -> str:
+    """The whole command: read the harness's JSON, decide, return what to print in ``agent``'s shape. Never raises."""
+    output = OUTPUTS.get(agent, claude_code_output)
     try:
         try:
             payload = json.loads(raw) if raw.strip() else {}
@@ -100,12 +120,12 @@ def main(raw: str, project_dir: str | Path | None, *, cwd_from_env: str = "", ma
         from contexer.config.project import load_project_env
 
         load_project_env(project)  # what `[auth]` names: test accounts for the sign-in
-        return claude_code_output(answer_stop(project, payload, max_blocks=max_blocks))
+        return output(answer_stop(project, payload, max_blocks=max_blocks))
     except Exception as exc:  # noqa: BLE001 - a hook that breaks must not trap the agent
         from contexer.llm.chat import clean_error
 
         text = clean_error(exc)
-        return json.dumps({"systemMessage": f"Contexer's stop hook failed, so nothing was checked: {text}"})
+        return output(StopAnswer(block=False, message=f"Contexer's stop hook failed, so nothing was checked: {text}"))
 
 
 def whole_fingerprint(project: Path, contracts: list[Contract]) -> str:
@@ -154,6 +174,7 @@ def _decide(project: Path, approved: list[Contract], session: str, max_blocks: i
         _write_state(project, session, 0, seen, "gave_up")
         return StopAnswer(
             block=False,
+            gave_up=True,
             message=(
                 f"Contexer: the approved checks still fail after {max_blocks} "
                 f"{'try' if max_blocks == 1 else 'tries'} in a row ({result.decision.headline()}), so the agent "

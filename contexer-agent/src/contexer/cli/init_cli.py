@@ -218,6 +218,10 @@ def _set_up_agent(console: Console, project: Path, agent: str) -> None:
         if done.status == "unreadable":
             term.note(console, "warn", f"{where} is not a file Contexer can read; left unchanged")
             continue
+        if done.status in ("manual", "foreign"):
+            why = " was not written by Contexer;" if done.status == "foreign" else ""
+            term.note(console, "warn", f"{where}{why} left unchanged. {escape(done.note)}")
+            continue
         if done.status == "present":
             console.print(f"{term.mark('pass')} {where} already {has}")
         else:

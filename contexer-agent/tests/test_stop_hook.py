@@ -17,7 +17,7 @@ from typer.testing import CliRunner
 from contexer.checkpoint.lock import run_lock
 from contexer.cli import app
 from contexer.contract import ContractStore
-from contexer.integrations.stop_hook import MAX_BLOCKS, STATE_FILE, answer_stop, claude_code_output
+from contexer.integrations.stop_hook import MAX_BLOCKS, STATE_FILE, answer_stop, claude_code_output, opencode_output
 from contexer.verification.runner import CheckRunner
 from tests.loop_helpers import CONTRACT_ID, COUNT_BUG_JS, GOOD_JS, copy_todo, fast_runner
 
@@ -284,12 +284,70 @@ def test_init_writes_the_same_hook_for_codex_and_says_it_must_be_trusted(project
     assert "/hooks" in result.output  # Codex runs a project hook only once a person has trusted it
 
 
-def test_init_says_plainly_that_opencode_cannot_be_held(project: Path) -> None:
+def test_init_installs_the_opencode_plugin_that_runs_the_hook(project: Path) -> None:
     result = CliRunner().invoke(app, ["init", "--dir", str(project), "--agent", "opencode"])
 
     assert result.exit_code == 0, result.output
-    assert "no hook" in " ".join(result.output.split())
-    assert not (project / ".opencode").exists()
+    plugin = (project / ".opencode" / "plugins" / "contexer.js").read_text(encoding="utf-8")
+    assert "--agent" in plugin and "opencode" in plugin
+
+
+# -- OpenCode: the same decision, in a shape its plugin reads ------------------------------------------
+
+
+def test_what_the_opencode_plugin_is_told_when_a_check_fails(project: Path) -> None:
+    _break(project)
+
+    told = json.loads(opencode_output(answer_stop(project, {"session_id": "ses_1"}, make_runner=fast_runner)))
+
+    assert set(told) == {"refuse", "message", "gave_up"}
+    assert told["refuse"] is True and told["gave_up"] is False
+    assert "expected" in told["message"] and f"1 of {MAX_BLOCKS}" in told["message"]
+
+
+def test_what_the_opencode_plugin_is_told_when_the_checks_pass(project: Path) -> None:
+    told = json.loads(opencode_output(answer_stop(project, {"session_id": "ses_1"}, make_runner=fast_runner)))
+
+    assert told == {"refuse": False, "message": "", "gave_up": False}
+
+
+def test_the_opencode_plugin_is_told_when_the_hook_gave_up_and_then_nothing_while_nothing_changed(project: Path) -> None:
+    _break(project)
+    for _ in range(2):
+        answer_stop(project, {"session_id": "ses_1"}, max_blocks=2, make_runner=fast_runner)
+
+    gave_up = json.loads(opencode_output(answer_stop(project, {"session_id": "ses_1"}, max_blocks=2, make_runner=fast_runner)))
+    runs = _runs(project)
+    after = json.loads(opencode_output(answer_stop(project, {"session_id": "ses_1"}, max_blocks=2, make_runner=fast_runner)))
+
+    assert gave_up["refuse"] is False and gave_up["gave_up"] is True and "not proven" in gave_up["message"].lower()
+    assert after == {"refuse": False, "message": "", "gave_up": False} and _runs(project) == runs
+
+
+def test_the_command_answers_the_opencode_plugin_in_its_shape(project: Path) -> None:
+    _break(project)
+    payload = json.dumps({"session_id": "ses_1", "cwd": str(project)})
+
+    result = CliRunner().invoke(app, ["hook", "stop", "--agent", "opencode", "--dir", str(project)], input=payload)
+
+    assert result.exit_code == 0, result.output
+    told = json.loads(result.stdout)
+    assert told["refuse"] is True and "expected" in told["message"] and told["gave_up"] is False
+
+
+def test_the_command_tells_the_opencode_plugin_when_contexer_itself_breaks(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.integrations import stop_hook
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("playwright fell over")
+
+    monkeypatch.setattr(stop_hook, "answer_stop", boom)
+
+    result = CliRunner().invoke(app, ["hook", "stop", "--agent", "opencode", "--dir", str(project)], input="{}")
+
+    assert result.exit_code == 0
+    told = json.loads(result.stdout)
+    assert told["refuse"] is False and told["gave_up"] is False and "playwright fell over" in told["message"]
 
 
 def test_a_verify_the_agent_just_passed_is_not_replayed_again_at_the_stop(project: Path) -> None:

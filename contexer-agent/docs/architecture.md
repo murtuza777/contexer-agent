@@ -960,16 +960,37 @@ session, the blocks in a row (the stop goes through after `--max-blocks`,
 three by default, with a message to the person), and a fingerprint of the
 project's files (the snapshot repository's tree id) and approved contracts,
 so nothing is replayed when nothing changed since a pass. It always exits
-0, and an exception inside Contexer lets the stop through. OpenCode has no
-hook that can refuse a stop, so nothing is written for it.
+0, and an exception inside Contexer lets the stop through.
+
+OpenCode has no hook that can refuse a stop, so `init --agent opencode`
+copies a plugin into `.opencode/plugins/contexer.js` (OpenCode 1.4 loads
+`{plugin,plugins}/*.{ts,js}` from a project's `.opencode/`; checked with
+`opencode debug config` on 1.4.3). The plugin ships in the package as
+`integrations/opencode_plugin.js`, a dependency-free ES module whose first
+line marks it as Contexer's: a file there without that line is never
+overwritten, and an older one of Contexer's is brought up to date. On
+`session.idle` for a session with no `parentID` (a sub-agent's session has
+one), it runs `contexer hook stop --agent opencode --dir <project>` with
+`{"session_id", "cwd"}` on stdin. With `--agent opencode` the command prints
+one object, always: `{"refuse": bool, "message": str, "gave_up": bool}`.
+The decision is `answer_stop`'s, so the cap, the "nothing changed" skip and
+a remembered `contexer_verify` pass hold unchanged. On `refuse` the plugin
+sends `message` into the same session with `client.session.promptAsync`;
+any other non-empty message (giving up, or Contexer failing) goes with
+`noReply: true`, shown without a model turn. One check runs per session at
+a time, the child is killed with its tree after 11 minutes, and nothing
+thrown inside the plugin reaches OpenCode. `tests/js/opencode_plugin.test.mjs`
+drives it with a fake client, run from `tests/test_opencode_plugin.py`
+through `node`.
 
 `init --agent` (`agent_setup.set_up`) does three things per agent, each in
 the file that agent reads: the server (`.mcp.json`; a table appended to
-`.codex/config.toml`, which is parsed to check and never rewritten; for
-OpenCode a pointer to `opencode mcp add`, because where servers sit in its
-config changed between versions), the hook, and the instructions (a skill
-at `.claude/skills/contexer/SKILL.md`, or a block in `AGENTS.md` that
-starts with a marker so it is added once).
+`.codex/config.toml`, which is parsed to check and never rewritten;
+`mcp.contexer` merged into `opencode.json`, which is created with its
+`$schema` when missing, while an `opencode.jsonc` or a file with comments is
+left alone and the block to add is printed), the hook (or OpenCode's
+plugin), and the instructions (a skill at `.claude/skills/contexer/SKILL.md`,
+or a block in `AGENTS.md` that starts with a marker so it is added once).
 
 `agents/base.py: CodingAgentAdapter.run_turn(workdir, prompt, *, session_id,
 timeout, budget_usd, on_progress) -> AgentTurn` with `status`

@@ -263,9 +263,13 @@ contexer init --agent claude-code     # or: codex, opencode
 
 | | Claude Code | Codex | OpenCode |
 | --- | --- | --- | --- |
-| MCP server registered in | `.mcp.json` | `.codex/config.toml` | you run `opencode mcp add` |
-| Stop hook | yes | yes, once you trust it | no (OpenCode cannot refuse a stop) |
+| MCP server registered in | `.mcp.json` | `.codex/config.toml` | `opencode.json` |
+| Stop hook | yes | yes, once you trust it | a plugin, `.opencode/plugins/contexer.js` (see below) |
 | Instructions written to | `.claude/skills/contexer/SKILL.md` | `AGENTS.md` | `AGENTS.md` |
+
+For OpenCode, an `opencode.json` you already have is merged into (what is
+there is kept). An `opencode.jsonc`, or an `opencode.json` with comments,
+is never rewritten: `init` prints the block to add by hand.
 
 ### The MCP server (`contexer mcp`)
 
@@ -300,6 +304,23 @@ When the agent says "done", the hook replays the approved contracts:
   are told the work is not proven;
 - nothing changed since the checks last passed: nothing is replayed.
 
+**OpenCode** has no hook that can refuse a stop, so Contexer installs a
+small plugin instead (`.opencode/plugins/contexer.js`, which OpenCode loads
+when it starts). When a session goes idle, the plugin runs
+`contexer hook stop --agent opencode`, the same decision as above:
+
+- a check fails: what the browser saw is sent into the same session as its
+  next prompt, so the agent repairs it in the chat you are in;
+- still failing after three tries in a row: you are shown that the work is
+  not proven, and the model is not started;
+- the checks pass, nothing changed, or there is no approved check: nothing
+  is sent.
+
+The plugin ignores a sub-agent's session and a turn you stopped yourself,
+runs one check per session at a time, and stops a check that has not finished after 11 minutes. If
+`contexer` is not on the PATH OpenCode runs with, it says so once and
+checks nothing. To remove it, delete the file.
+
 ### Which mode gives the agent what
 
 | | `contexer test` | MCP + hook | `contexer run` |
@@ -310,10 +331,10 @@ When the agent says "done", the hook replays the approved contracts:
 | A bad attempt is undone | no | no | yes |
 | Pull request with evidence | no | no | yes (`--pr`) |
 
-There is no separate "plugin" today. `contexer init --agent` writes the
-MCP registration, the hook and a skill file, which is what a plugin for
-Claude Code would bundle. Packaging those as an installable plugin is
-possible later and changes nothing about how it works.
+For Claude Code and Codex there is no separate plugin: `contexer init
+--agent` writes the MCP registration, the hook and a skill file, which is
+what a plugin for Claude Code would bundle. For OpenCode the plugin is the
+hook, and it only carries Contexer's decision; it decides nothing itself.
 
 ---
 

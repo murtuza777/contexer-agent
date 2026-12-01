@@ -101,6 +101,78 @@ contexer bench --suite repair --agent claude-code --bug todo/count-ignores-done
 
 Results are in [repair-results/](repair-results/).
 
+## Does Contexer help a cheap model?
+
+`--arm` runs the repair suite as one of four configurations of the run
+loop, all scored the same way: the app's contract replayed by code at the
+end. Each arm is a set of the product's own run settings, not a copy of
+the loop:
+
+| Arm | What runs |
+| --- | --- |
+| `alone` | One coding turn with the goal (the run's first instruction, no Planner brief), then the contract is replayed. No repair round, no Triage, no Diagnoser, no review. The agent without Contexer's loop, scored by Contexer's contract |
+| `rules` | The repair rounds (`--rounds`), each next step decided by the fixed rules. No model for Contexer's agents, no brief, no review |
+| `agents` | The loop a user with a model gets: the Planner's brief, Triage, the Diagnoser and the review, on the model `contexer setup` configured |
+| `ladder` | `agents`, and a second coding model (`--escalate-model`, required) the run switches to after repairs that do not help, as `contexer run` does with `[agent] escalate_model`. `--escalate-after` is optional and resolved as `contexer run` resolves it |
+
+`alone` and `rules` never build a model for Contexer's agents, whatever is
+configured, so nothing needs unsetting; `agents` and `ladder` refuse to
+start without one. The review stays on in `agents` because the product has
+it on. It reads only an attempt that passed and can ask for one more turn,
+which is undone if it breaks a check, so it adds attempts, time and tokens
+but never changes "fixed".
+
+Without `--arm` the suite runs as it always has, and writes the same
+report: no Planner brief, the review on, and Contexer's agents on whatever
+model is configured (or the rules, with none). That is none of the four
+arms exactly. With no model configured it is `rules` plus a review by code
+alone. With a model it is `agents` without the brief. The published
+gpt-5.4 result in [repair-results/](repair-results/) is the latter.
+
+On a sample, one coding model, four reports:
+
+```bash
+contexer bench --suite repair --agent opencode --model CHEAP --sample 10 --arm alone  --out alone.json
+contexer bench --suite repair --agent opencode --model CHEAP --sample 10 --arm rules  --out rules.json
+contexer bench --suite repair --agent opencode --model CHEAP --sample 10 --arm agents --out agents.json
+contexer bench --suite repair --agent opencode --model CHEAP --sample 10 --arm ladder --escalate-model STRONG --out ladder.json
+```
+
+Then compare any two (nothing runs when `--compare` is given twice; the
+second report is set against the first):
+
+```bash
+contexer bench --suite repair --compare alone.json --compare rules.json
+```
+
+Each report records its arm, the settings that make it, the coding model,
+the second model and the model of Contexer's agents. The comparison names
+both, gives the fixed rate of each with the 95% interval for the
+difference ("cannot be told apart" when it spans zero), and sets beside
+each other the means per run of attempts, seconds, tokens of Contexer's
+agents and their cost, and the coding agent's cost where it reported one.
+Two reports of different cases are not compared. Every report also counts
+the bugs fixed on the first try, and a `ladder` report counts the runs that
+switched models and how many of those ended fixed.
+
+How to read it: `alone` to `rules` is what repair rounds add, `rules` to
+`agents` is what the Planner, Triage and the Diagnoser add over fixed
+rules, and `agents` to `ladder` is what the second model adds. Run each arm
+with the same `--sample` and `--repeats`, the same day, on the same model
+deployment.
+
+What this suite cannot show. The bugs are small and seeded, one per run,
+in apps of a few files. A strong model fixes nearly all of them in its
+first turn, so on a strong model every arm scores the same and the
+comparison says nothing. Only a weak model separates the arms, and how
+weak is enough is found by running `alone` first. A sample of ten gives
+wide intervals: a difference of a few bugs cannot be told apart, so use
+`--repeats`. OpenCode and Codex report neither the coding agent's tokens
+nor its cost, so cost per fix is known only for Contexer's own agents
+unless the coding agent reports a price (Claude Code does). The agents'
+share of a fix is therefore understated wherever the coding agent is
+silent.
+
 ## The reviewer suite
 
 `contexer bench --suite reviewer --agent scan|reviewer` measures the review
