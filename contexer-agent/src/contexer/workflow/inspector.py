@@ -9,6 +9,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from contexer.checkpoint.shadow import TOOL_LEFTOVERS, is_secret_file
+
 logger = logging.getLogger(__name__)
 
 
@@ -145,10 +147,15 @@ class RepositoryInspector:
 
         # 4. Enumerate key files
         # Closed folders are never entered: node_modules can hold 100,000 files, and .contexer/runs sorts first.
-        ignored = {".git", ".venv", "venv", "node_modules", ".next", "__pycache__", "build", "dist", ".contexer"}
+        # Nor are the folders a coding agent's tools write into: they are not the project, and they sort first.
+        ignored = {".git", ".venv", "venv", "node_modules", ".next", "__pycache__", "build", "dist", ".contexer", *TOOL_LEFTOVERS}
         for here, folders, names in os.walk(path):
             folders[:] = sorted(name for name in folders if name not in ignored)
             for name in sorted(names):
+                # This list is the "Files:" line of the coding agent's first instruction. A file that holds
+                # secrets is not named there: `.env` sorts first, and a name in that list reads as a file to open.
+                if is_secret_file(name):
+                    continue
                 key_files.append((Path(here) / name).relative_to(path).as_posix())
             if len(key_files) >= 50:
                 break

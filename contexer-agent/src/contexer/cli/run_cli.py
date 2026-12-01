@@ -63,6 +63,7 @@ from contexer.config.project import (
     load_project_env,
 )
 from contexer.contract import Contract, ContractError, ContractStore
+from contexer.contract.models import UNCHECKED_HEADING
 from contexer.contract.store import AUTOMATIC_APPROVAL
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import Budget, unenforceable
@@ -197,6 +198,8 @@ def run(
                 "set that right and run again, or run without --pr: the result then stays in the project folder.",
                 code=3,
             )
+        for warning in handoff_plan.warnings:  # said now: the pull request is opened many minutes from here
+            term.note(console, "warn", escape(warning))
     load_project_env(project)  # model keys for the drafting model and the coding agent
     try:
         config = load_project_config(project)
@@ -212,6 +215,7 @@ def run(
         max_repair_rounds=rounds if rounds is not None else config.agent.max_repair_rounds,
         budget_usd=budget if budget is not None else config.agent.budget_usd,
         turn_timeout=config.agent.turn_timeout,
+        command_timeout=config.review.command_timeout,
         judged_policy=config.gate.judged,
         replay_others=not no_replay,
         review=not no_review,
@@ -332,6 +336,9 @@ def _finish(
                 "cost_usd": coding_cost(outcome),
                 "crew_cost_usd": outcome.crew_cost_usd,
                 "review_notes": len(outcome.review),
+                # What a run that succeeded does not know (a project command that did not finish, a coding turn
+                # stopped at its time limit). Empty for a clean run; the same sentences end `reason`.
+                "caveats": outcome.caveats,
                 "report": str(Path(outcome.run_dir, "report.html")),
                 "pull_request": handoff.url if handoff is not None else None,
                 "draft": handoff.draft if handoff is not None else None,
@@ -414,6 +421,12 @@ def _asker(
             console.print()
             console.print("  [dim]Assumed without asking:[/]")
             term.bullets(console, [escape(a) for a in assumptions], indent=4)
+        unchecked = [str(line) for line in request.get("unchecked", [])]
+        if unchecked:
+            # Not dimmed like the assumptions: approving these checks approves leaving these sentences out.
+            console.print()
+            console.print(f"  [yellow]{UNCHECKED_HEADING}[/]")
+            term.bullets(console, [escape(line) for line in unchecked], indent=4)
         console.print()
         contract_id = str(request.get("contract_id") or "")
         if yes:
@@ -442,6 +455,10 @@ def _asker(
             if edited is not None:
                 term.section(console, "The checks as you edited them", "what will count as done")
                 _numbered(console, edited.describe_lines())
+                if edited.unchecked_lines():  # compared again with the checks as they are now
+                    console.print()
+                    console.print(f"  [yellow]{UNCHECKED_HEADING}[/]")
+                    term.bullets(console, [escape(line) for line in edited.unchecked_lines()], indent=4)
                 console.print()
 
     def ask(request: dict[str, Any]) -> dict[str, Any]:
@@ -852,6 +869,10 @@ def _render(
 ) -> None:
     style = term.TERMINAL_STYLE.get(outcome.terminal, "yellow")
     mark = "pass" if outcome.terminal == "succeeded" else "fail" if style == "red" else "warn"
+    if outcome.terminal == "succeeded" and outcome.caveats:
+        # Every check was proven, and the reason goes on to say what was not finished (the project's tests, the
+        # coding turn). That is not a green tick: a person who reads only the mark must not read "all is well".
+        style, mark = "yellow", "warn"
     title = outcome.terminal.replace("_", " ").capitalize()
     console.print()
     console.print(f"{term.mark(mark)} [bold {style}]{escape(title)}[/] [dim]·[/] {escape(outcome.reason)}")

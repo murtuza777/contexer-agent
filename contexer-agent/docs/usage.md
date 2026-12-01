@@ -143,7 +143,9 @@ the run does not count: it is listed in the pull request as not proven. The
 commit holds only the files the run changed
 plus the approved contract, never other work in your checkout. Contexer checks
 the checkout before it spends anything: a git repository with a commit, on a
-branch, with no uncommitted changes to tracked files. It uses `GITHUB_TOKEN` or
+branch, with no uncommitted changes to tracked files, and that branch on the
+remote (the pull request targets it; if only your machine has it, the run is
+refused with the command to push it). It uses `GITHUB_TOKEN` or
 your `gh` login; without either it pushes the branch and prints the link that
 opens the pull request.
 

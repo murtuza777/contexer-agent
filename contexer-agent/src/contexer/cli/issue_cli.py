@@ -28,6 +28,7 @@ from rich.markup import escape
 
 from contexer.agents import create_agent
 from contexer.appserver import AppStartError, open_app
+from contexer.appserver.reset import starting_data
 from contexer.browser.tools import sign_in_secrets
 from contexer.cli import run_cli
 from contexer.cli.gate_cli import compiler_llm, preview_draft
@@ -47,6 +48,7 @@ from contexer.cli.run_cli import (
 )
 from contexer.config.project import ProjectConfigError, load_project_config, load_project_env
 from contexer.contract import Contract, ContractStore
+from contexer.contract.models import unchecked_line
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import unenforceable
 from contexer.crew.context_sources import ContextSource, issue_source
@@ -232,6 +234,8 @@ def build(
                     "Read the current draft, then reply `/contexer approve` again."
                 )
             plan = plan_handoff(project)
+            for warning in plan.warnings:
+                console.print(f"[yellow]{escape(warning)}[/]")
             chosen_agent, chosen_model = choose_agent(config.agent, agent_name, model)
             agent = create_agent(chosen_agent, chosen_model)
             # Before anything is spent, as `contexer run` does: [agents.<name>] names a model per agent.
@@ -268,6 +272,7 @@ def build(
             max_repair_rounds=repair_rounds,
             budget_usd=budget if budget is not None else config.agent.budget_usd,
             turn_timeout=config.agent.turn_timeout,
+            command_timeout=config.review.command_timeout,
             judged_policy=config.gate.judged,
             agent_steps={name: cap for name in RUN_AGENTS if (cap := config.agents.for_agent(name).max_steps)},
         )
@@ -569,6 +574,7 @@ async def _draft_with_intent(
             origin=origin,
             sources=sources,
             secrets=sign_in_secrets(session.auth),
+            start_data=starting_data(project, session.reset),
         )
         contract = Contract(
             id=contract_id,
@@ -577,6 +583,7 @@ async def _draft_with_intent(
             criteria=[_criterion(check) for check in result.checks],
             source="llm",
             origin=origin,
+            unchecked=result.unchecked,
         )
         return contract, result
 
@@ -648,12 +655,18 @@ def _result_headline(outcome: RunOutcome, handoff: Handoff | None, error: str | 
     elif error:
         link = f"No pull request: {error}"
     if outcome.terminal == "succeeded" and decision is not None:
-        headline = f"✅ Done: all {decision.verified} checks proven in a real browser"
+        # "all" only when nothing stands beside the proven checks (the headline is made one plain line where it is posted).
+        beside = decision.not_proven(names=3)
+        headline = f"✅ Done: {decision.proven_count()} proven in a real browser" + (f"; {beside}" if beside else "")
+        if outcome.unchecked:  # the checks are not the whole goal, and the issue is where that is read
+            headline += f". {unchecked_line(len(outcome.unchecked)).rstrip('.')}"
     elif outcome.terminal == "cancelled":
         headline = "⏹️ Stopped before the run ended"
     else:
         headline = f"⚠️ Not done: {outcome.reason[:200]}"
-    footer = "\n\n".join(part for part in (link, handoff.note.strip() if handoff and handoff.note else "", _run_link()) if part)
+    # Under "Done": what the run does not know (the project's tests did not finish, the coding turn was stopped).
+    unknown = " ".join(f"⚠️ {line}" for line in outcome.caveats) if outcome.terminal == "succeeded" else ""
+    footer = "\n\n".join(part for part in (unknown, link, handoff.note.strip() if handoff and handoff.note else "", _run_link()) if part)
     return headline, footer
 
 

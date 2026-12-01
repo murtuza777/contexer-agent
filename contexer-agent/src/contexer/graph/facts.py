@@ -12,12 +12,13 @@ from contexer.contract import Contract
 from contexer.controller.models import Attempt
 from contexer.controller.shared import sig_label, signatures
 from contexer.crew.diagnoser import Failure, Tried
+from contexer.crew.reviewer import CommandRun, command_caveats
 from contexer.evidence.test_report import AgentUsage
 from contexer.gate.models import RunResult
 from contexer.graph.context import RunContext
 from contexer.graph.state import LoopState
 from contexer.intent.store import SavedCheck
-from contexer.verification.models import AcceptanceCriterion
+from contexer.verification.models import AcceptanceCriterion, CriterionResult
 
 
 def _attempts(state: LoopState) -> list[Attempt]:
@@ -36,6 +37,27 @@ def escalation_due(state: LoopState, after: int) -> bool:
     same way and one that only moved the failure elsewhere all count; one more check proven does not.
     """
     return state.get("escalated_at") is None and state.get("stalled", 0) >= after
+
+
+def _caveats(state: LoopState, attempts: list[Attempt], best: int | None, turn_timeout: float) -> list[str]:
+    """What a run that passed its checks does not know, as sentences for the end of its reason (``RunOutcome.caveats``).
+
+    Both are read from data the run kept, never from text:
+
+    * a coding turn that was stopped at its time limit (``AgentTurn.status == "timeout"``, which the adapter
+      sets), when its work is what the run hands over: the attempt that stands, and the attempt a review's
+      repair was asked on, because that repair was told to fix one thing and not to finish the work. A
+      stopped turn whose checks failed, and that a later repair turn completed, is not held against the
+      run: the agent ended a turn on that work by its own account;
+    * a project command the review could not finish, or could not run (``crew/reviewer.py: command_caveats``).
+    """
+    handed = {best, state.get("review_passed")}
+    said = [
+        f"The coding agent was stopped at its time limit ({turn_timeout:g} s) in attempt {a.n}, so its work may be unfinished."
+        for a in attempts
+        if a.n in handed and a.agent.status == "timeout"
+    ]
+    return said + command_caveats([CommandRun.model_validate(ran) for ran in state.get("review_commands", [])])
 
 
 def _check_rows(result: RunResult, contract_id: str) -> list[dict[str, Any]]:
@@ -62,6 +84,73 @@ def _others_failing(result: RunResult, contract_id: str) -> int:
         for r in outcome.verification.criteria_results
         if r.verdict != "verified" and f"{outcome.contract.id}/{r.criterion_id}" not in stale
     )
+
+
+def baseline_checks(result: RunResult) -> tuple[list[str], list[str]]:
+    """The earlier checks a replay proved and the ones it did not, as ``contract/check``. Only checks a browser ran."""
+    passed: list[str] = []
+    failing: list[str] = []
+    for outcome in result.contracts:
+        for r in outcome.verification.criteria_results if outcome.verification else []:
+            if r.proven:
+                (passed if r.verdict == "verified" else failing).append(f"{outcome.contract.id}/{r.criterion_id}")
+    return passed, failing
+
+
+# The folder in a run's folder with the replay of the earlier contracts before the first turn.
+BASELINE_DIR = "baseline"
+# How many different reasons the warning gives, and how long each may be. The rest is in the evidence file.
+MAX_BASELINE_CAUSES = 3
+_CAUSE_CHARS = 260
+
+
+def _why_failed(r: CriterionResult) -> str:
+    """Why one check failed, from what its replay recorded.
+
+    When the app moved the browser off the page the check opened, that is the reason, and it is the same
+    for every check it happened to (``CheckResult.redirect`` and ``redirect_advice``, set by the runner).
+    Otherwise it is what the check expected and what it got.
+    """
+    held = r.check_result
+    if held is not None and held.redirect:
+        moved = f"the app sent the browser {held.redirect} before the check did anything there"
+        return moved + (f"; {held.redirect_advice}" if held.redirect_advice else "")
+    said = " ".join((r.evidence or (held.summary() if held is not None else "")).split())
+    return said if len(said) <= _CAUSE_CHARS else f"{said[: _CAUSE_CHARS - 1]}…"
+
+
+def already_failing_line(result: RunResult) -> str:
+    """The warning for the earlier checks that failed before the first turn, or '' when none did.
+
+    It names the checks and says why, each reason once: three checks that failed for one reason are one
+    sentence, not three. Seen on a real project, where the warning named three checks and the reason they
+    shared (they started signed in, and were about the sign-in form) stayed in the evidence file.
+    """
+    failing: list[str] = []
+    causes: dict[str, list[str]] = {}
+    for outcome in result.contracts:
+        for r in outcome.verification.criteria_results if outcome.verification else []:
+            if r.proven and r.verdict != "verified":
+                label = f"{outcome.contract.id}/{r.criterion_id}"
+                failing.append(label)
+                causes.setdefault(_why_failed(r), []).append(label)
+    if not failing:
+        return ""
+    one = len(failing) == 1
+    line = (
+        f"{len(failing)} earlier check{' was' if one else 's were'} already failing before this change: "
+        f"{', '.join(failing)}. {'It is' if one else 'They are'} not counted against it, and not proven."
+    )
+    # The reason most checks share first. A reason nothing recorded is not made up.
+    known = sorted(((why, labels) for why, labels in causes.items() if why), key=lambda item: -len(item[1]))
+    if not known:
+        return line
+    if len(known) == 1 and len(known[0][1]) == len(failing):
+        return f"{line} Why: {known[0][0].rstrip('.')}."  # one reason for all of them: the checks are named above
+    why = " ".join(f"{cause.rstrip('.')} ({', '.join(labels)})." for cause, labels in known[:MAX_BASELINE_CAUSES])
+    left = sum(len(labels) for _cause, labels in known[MAX_BASELINE_CAUSES:])
+    more = f" The reasons for {left} more are in {BASELINE_DIR}/run-result.json in the run's folder." if left else ""
+    return f"{line} Why: {why}{more}"
 
 
 def _stale(ctx: RunContext, state: LoopState) -> set[str]:

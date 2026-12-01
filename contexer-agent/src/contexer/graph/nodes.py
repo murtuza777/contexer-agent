@@ -26,8 +26,10 @@ from langgraph.types import interrupt
 
 from contexer.agents.base import AgentTurn
 from contexer.appserver import AppStartError, open_app
-from contexer.config.project import dependency_lookup
+from contexer.appserver.reset import starting_data
+from contexer.config.project import ProjectConfigError, dependency_lookup, load_project_config
 from contexer.contract import Contract
+from contexer.contract.models import unchecked_line
 from contexer.controller.models import Attempt
 from contexer.controller.prompts import (
     failure_report,
@@ -52,7 +54,7 @@ from contexer.crew.intent import DEFAULT_MAX_STEPS as DEFAULT_INTENT_STEPS
 from contexer.crew.intent import run_intent
 from contexer.crew.planner import DEFAULT_MAX_STEPS as DEFAULT_PLANNER_STEPS
 from contexer.crew.planner import plan_task, task_brief_section
-from contexer.crew.reviewer import DEFAULT_REVIEW_STEPS, review, review_repair_prompt
+from contexer.crew.reviewer import DEFAULT_REVIEW_STEPS, command_caveats, review, review_repair_prompt
 from contexer.crew.triage import DEFAULT_MAX_STEPS as DEFAULT_TRIAGE_STEPS
 from contexer.crew.triage import MOVE_LABELS, AttemptView, Situation, TriageDecision, legal_moves, triage
 from contexer.crew.untrusted import quoted_goal
@@ -63,7 +65,9 @@ from contexer.gate.session import VerificationSession
 from contexer.graph.context import RunContext
 from contexer.graph.endings import _outcome
 from contexer.graph.facts import (
+    BASELINE_DIR,
     _attempts,
+    _caveats,
     _check_rows,
     _criteria,
     _dump,
@@ -74,6 +78,8 @@ from contexer.graph.facts import (
     _stale,
     _tried,
     _used,
+    already_failing_line,
+    baseline_checks,
     escalation_due,
 )
 from contexer.graph.routing import settle
@@ -85,8 +91,6 @@ Node = Callable[[LoopState], Awaitable[dict[str, Any]]]
 _REVIEW_DIFF_CHARS = 200_000
 # A review may ask the coding agent for one more turn on work that passed, and no more.
 MAX_REVIEW_REPAIRS = 1
-# The folder in a run's folder with the replay of the earlier contracts before the first turn.
-BASELINE_DIR = "baseline"
 
 
 def make_nodes(ctx: RunContext) -> dict[str, Node]:
@@ -128,6 +132,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             origin=(existing.origin if existing is not None else "") or state.get("goal_origin", ""),
             sources=ctx.sources(state, ("issue",)),
             secrets=ctx.secrets(),
+            start_data=_start_data(ctx),
         )
         ctx.intents.save(result.spec)
         ctx.intents.save_checks(result.spec.id, result.checks)
@@ -156,9 +161,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 criteria=criteria,
                 source="llm",
                 origin=state.get("goal_origin", ""),
+                unchecked=result.unchecked,
             )
         else:
-            contract = existing.model_copy(update={"criteria": criteria})
+            contract = existing.model_copy(update={"criteria": criteria, "unchecked": result.unchecked})
         if existing is None or contract.content_hash() != existing.content_hash():
             ctx.store.save(contract)  # a changed contract is not approved any more: its hash differs
         elif correction:
@@ -190,6 +196,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "goal": contract.goal,
                 "checks": contract.describe_lines(),
                 "assumptions": list(spec.assumptions) if spec else [],
+                # What the goal states in quotes and no check expects; code compared the two texts.
+                "unchecked": contract.unchecked_lines(),
                 "source": contract.source,
                 # True when checks that were approved before have changed since.
                 "changed": bool(state.get("approved_hash") or state.get("corrections")),
@@ -282,6 +290,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         )
         passed: list[str] = []
         failing: list[str] = []
+        warning = ""
         ran = False
         if _start_app(ctx, []) is None and ctx.app is not None:
             path = ctx.run.path / BASELINE_DIR
@@ -291,10 +300,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             result = await session.verify(ctx.app, ctx.others, judged_policy=ctx.settings.judged_policy)
             write_whole(path / "run-result.json", result.model_dump_json())  # what the baseline is read from, kept
             ran = bool(result.contracts)  # none when the page did not load or the sign-in failed
-            for outcome in result.contracts:
-                for r in outcome.verification.criteria_results if outcome.verification else []:
-                    if r.proven:
-                        (passed if r.verdict == "verified" else failing).append(f"{outcome.contract.id}/{r.criterion_id}")
+            passed, failing = baseline_checks(result)
+            warning = already_failing_line(result)  # which checks, and why: the reason is not left in the file
         if not ran:
             ctx.event(
                 "strategy",
@@ -302,13 +309,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "so nothing says which of them were already failing. Every earlier check that fails counts against this change.",
             )
         elif failing:
-            one = len(failing) == 1
-            ctx.event(
-                "strategy",
-                f"{len(failing)} earlier check{' was' if one else 's were'} already failing before this change: "
-                f"{', '.join(failing)}. {'It is' if one else 'They are'} not counted against it, and not proven.",
-                stale=len(failing),
-            )
+            ctx.event("strategy", warning, stale=len(failing))
         return {"baseline": {"ran": ran, "passed": passed, "failing": failing}, "elapsed": ctx.elapsed()}
 
     # -- coder_turn: the coding agent edits files --------------------------------------------
@@ -394,6 +395,14 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             files=len(changed),
             spent_usd=state.get("cost_usd", 0.0),
         )
+        if turn.status == "timeout" and changed:
+            # The adapter says so (AgentTurn.status). The files are checked as they are; a pass on them is still
+            # a pass, and the end of the run says the agent never said it was done (facts.py: _caveats).
+            ctx.event(
+                "strategy",
+                f"The coding agent was stopped at its time limit ({ctx.settings.turn_timeout:g} s) before it said it was done. "
+                "The checks are replayed on the files as it left them.",
+            )
         updates: dict[str, Any] = {
             "snapshots": {**state.get("snapshots", {}), str(n): snapshot},
             "current": snapshot,
@@ -582,6 +591,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # Where the work was said to be: the files named here are the ones the change was expected to touch.
             plan="\n".join([state.get("brief", ""), *(" ".join(lead.values()) for lead in state.get("leads", {}).values())]),
             dependency_lookup=dependency_lookup(ctx.project),
+            command_timeout=ctx.settings.command_timeout,
             run_dir=ctx.run.path,
             budget=ctx.budget,
             max_steps=_steps(ctx, "reviewer", DEFAULT_REVIEW_STEPS),
@@ -595,6 +605,13 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             if found.status != "ok":
                 ctx.event("strategy", f"The Reviewer did not finish ({found.error or found.status}); the notes are what a program found.")
         updates["review"] = [note.model_dump(mode="json") for note in found.notes]
+        # Kept, not only shown to the Reviewer: how each of the project's commands ended. What it printed stays
+        # out (a failing or unfinished command's last lines are in its note); for one that was not run it is why.
+        updates["review_commands"] = [
+            ran.model_dump(mode="json", exclude=set() if ran.status == "not_run" else {"output_tail"}) for ran in found.commands
+        ]
+        for unknown in command_caveats(found.commands):
+            ctx.event("strategy", unknown)  # said when it happens; the last line of the run says it again
         to_fix = found.blocking
         if found.notes:
             ctx.event(
@@ -785,6 +802,14 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         already_failing = left.decision.stale_line() if left is not None else ""
         if already_failing:
             reason = f"{reason.replace('Every check proven', 'Every other check proven', 1)} {already_failing}".strip()
+        # "Every check proven" is about the checks. What the goal states and no check expects is said next to it.
+        left_out = [u.sentence for u in ctx.contract.still_unchecked()] if ctx.contract is not None else []
+        if left_out and terminal == "succeeded":
+            reason = f"{reason} {unchecked_line(len(left_out))}".strip()
+        # Every check was proven, and nothing more: what the run does not know is said in the same line.
+        caveats = _caveats(state, attempts, best, ctx.settings.turn_timeout) if terminal == "succeeded" else []
+        if caveats:
+            reason = f"{reason} {' '.join(caveats)}".strip()
 
         # Leave the project in the best state that was reached, and never worse than it was found.
         if terminal == "tampered":
@@ -808,8 +833,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         end = snapshots.get(str(best), baseline) if best is not None else ctx.shadow.snapshot()
         outcome = _outcome(ctx, state, attempts)
         outcome.terminal, outcome.reason = terminal, reason  # type: ignore[assignment]
+        outcome.caveats = caveats
         outcome.best_attempt = best
         outcome.approved_hash = state.get("approved_hash") or ""
+        outcome.unchecked = left_out
         outcome.final = left
         if left is not None:
             outcome.stale, outcome.regressions = list(left.decision.stale), dict(left.decision.regressions)
@@ -829,6 +856,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             crew_cost_usd=outcome.crew_cost_usd,
             seconds=round(outcome.duration_seconds, 1),
             review_notes=len(outcome.review),
+            caveats=caveats,
         )
         return {"terminal": terminal, "reason": reason, "elapsed": outcome.duration_seconds}
 
@@ -959,6 +987,14 @@ async def _ui_snapshot(ctx: RunContext, goal: str = "") -> str:
         if page.success and page.ui_snapshot.strip():
             parts.append(f"The page at {path}:\n{page.ui_snapshot}")
     return "\n\n".join(part for part in parts if part.strip())
+
+
+def _start_data(ctx: RunContext) -> str:
+    """What ``[app] reset`` puts back before every check, for the Intent agent. Empty when nothing is configured."""
+    try:
+        return starting_data(ctx.project, load_project_config(ctx.project).app.reset)
+    except ProjectConfigError:
+        return ""
 
 
 def _stored_contract(ctx: RunContext, contract_id: str) -> Contract | None:

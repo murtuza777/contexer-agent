@@ -31,6 +31,9 @@ Tools are sent with strict schemas (every field required, optional ones
 nullable, no extra properties; see ``wire_schema``). What comes back is still
 read tolerantly: a null for a field that does not take one means its default.
 
+The last step is for the answer: before the last model call an agent with
+tools is told so, and that call offers only ``submit`` (see ``_last_step``).
+
 When the conversation nears the model's context window, the content of old
 tool results (page snapshots, mostly) is replaced by a one-line note. See
 ``_drop_old_results`` for what is kept.
@@ -76,6 +79,11 @@ AgentStatus = Literal["ok", "step_limit", "timeout", "invalid_output", "model_er
 SUBMIT_TOOL = "submit"
 # How many replies in a row may be sent back for correction. The next mistake ends the run.
 MAX_CORRECTIONS = 2
+# What an agent with tools is told before its last model call, where `submit` is the only tool offered.
+_LAST_STEP_NOTICE = (
+    f"This is your last step: nothing you send after this reply will be read. Call the `{SUBMIT_TOOL}` tool now "
+    f"with your answer, from what you have found so far. `{SUBMIT_TOOL}` is the only tool on this step."
+)
 # What a provider reports as the reason a reply ended when it hit the output limit.
 _CUT_OFF = frozenset({"length", "max_tokens"})
 # The marker around text from the app under test (``crew/untrusted.py``). A reply that carries one is
@@ -248,7 +256,9 @@ class _Run:
             description="Hand in your final answer. Call this exactly once, when the work is finished.",
             args_schema=spec.output_schema,
         )
-        self.bound = model.bind_tools([wire_schema(tool) for tool in (*self.tools.values(), submit)])
+        # `submit` as it is sent, kept for the last step, where it is the only tool offered.
+        self._submit = wire_schema(submit)
+        self.bound = model.bind_tools([*(wire_schema(tool) for tool in self.tools.values()), self._submit])
         self.messages: list[BaseMessage] = []
         # Until a limit or an answer says otherwise, a run that stops has run out of steps.
         self.result = AgentResult(status="step_limit")
@@ -297,6 +307,8 @@ class _Run:
                 result.error = f"{spec.name} stopped: {spent}"
                 return
             result.steps += 1
+            # The last call an agent with tools is allowed is for its answer (see `_last_step`).
+            bound = self._last_step() if result.steps == spec.max_steps and self.tools else self.bound
             self._drop_old_results()
             called = time.monotonic()
             # OpenAI and Azure: this agent's own cache route. Asked at every step, because a model whose
@@ -304,7 +316,7 @@ class _Run:
             key = agent_cache_key(self.model, spec.name, _system_prompt(spec))
             keyed: dict[str, Any] = {"prompt_cache_key": key} if key else {}
             try:
-                reply = await self.bound.ainvoke(
+                reply = await bound.ainvoke(
                     self.messages, config=self.config, max_tokens=spec.max_output_tokens, **keyed
                 )
             except Exception as exc:
@@ -347,6 +359,28 @@ class _Run:
             if await self._handle(reply):
                 return
         result.error = f"{spec.name} used all {spec.max_steps} steps without handing in an answer"
+
+    def _last_step(self) -> Any:
+        """Before the last model call: tell the agent so, and return the model with ``submit`` as its only tool.
+
+        A model that goes on reading until the limit hands in nothing, and what it read is thrown away.
+        The count of steps in the system prompt does not stop one that does not keep count, so the loop
+        says it at the moment it matters and takes the other tools away for that one call.
+
+        The notice is a message of its own at the end of the conversation, after the results of the
+        step before: a provider refuses a request where anything stands between a call and its result.
+        No tool choice is forced, because not every provider takes one (and Anthropic refuses a forced
+        tool while a model thinks); a model offered one tool that still only talks ends the run as before.
+        The messages already sent are not changed, and the call carries the same cache key, effort and
+        output limit as the others. Its tools differ from theirs, so a provider that caches by prefix
+        reads this one request in full: one call at the full price, against a run's reading lost.
+
+        Not for an agent with no tool but ``submit``: there is nothing to take away, and a reply that was
+        not an answer has already been answered with what to do.
+        """
+        self.messages.append(HumanMessage(_LAST_STEP_NOTICE))
+        self.transcript.write("last_step", step=self.result.steps, tools=[SUBMIT_TOOL], message=_LAST_STEP_NOTICE)
+        return self.model.bind_tools([self._submit])
 
     def _drop_old_results(self) -> None:
         """Before a model call: when the conversation nears the model's window, old tool results become a note.

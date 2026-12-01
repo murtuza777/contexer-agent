@@ -12,7 +12,8 @@ kept apart:
   the change adds to a manifest, and ``scope_notes`` the changed files that
   the goal and the plan never named.
 * ``run_commands``: code runs the project's own ``test``, ``lint`` and
-  ``typecheck`` scripts, with a time limit, and notes the ones that fail.
+  ``typecheck`` scripts, with a time limit, and notes the ones that fail,
+  the ones that did not finish and the ones that could not be run.
 * the Reviewer agent: a model reads the diff and the code around it with
   read-only tools and writes what it thinks is wrong.
 
@@ -54,7 +55,11 @@ CommandStatus = Literal["passed", "failed", "timed_out", "not_run"]
 
 MAX_NOTES = 20
 MAX_EXPLANATION_CHARS = 500
-DEFAULT_COMMAND_TIMEOUT = 180.0
+# Seconds one project command may take; `[review] command_timeout` in contexer.toml changes it. It was 180
+# until a run on a real app (2026-12-02): a suite of 250 vitest tests that takes 157 s on that laptop when it
+# is idle was stopped at 180 s, with the dev server and a browser still up beside it. Ten minutes is almost
+# four times that suite. A command that hangs costs the same ten minutes, once for each review.
+DEFAULT_COMMAND_TIMEOUT = 600.0
 # The package.json scripts that count as the project's own checks, in the order they are run.
 COMMAND_SCRIPTS = ("test", "lint", "typecheck", "type-check")
 DEFAULT_REVIEW_STEPS = 12
@@ -75,8 +80,11 @@ class ReviewNote(BaseModel):
     explanation: str
     source: Source = "reviewer"
     backed: bool = False
-    # For a failing command: the end of what it printed.
+    # For a command that failed or did not finish: the end of what it printed.
     evidence: str = ""
+    # A project command that did not finish, or could not be run. It says what is not known, and it is
+    # nothing the coding agent can fix (a slow test suite, npm missing), so it never starts a repair.
+    unfinished: bool = False
 
 
 class ProjectCommand(BaseModel):
@@ -95,6 +103,8 @@ class CommandRun(BaseModel):
     exit_code: int | None = None
     output_tail: str = ""
     seconds: float = 0.0
+    # The time limit it was given, in seconds. None: it was not run, or a run.json older than this field.
+    limit: float | None = None
 
 
 class ReviewResult(BaseModel):
@@ -121,7 +131,12 @@ class ReviewResult(BaseModel):
 
 
 def blocking_notes(notes: Sequence[ReviewNote]) -> list[ReviewNote]:
-    return [n for n in notes if n.backed and n.severity != "low"]
+    """What one repair turn is asked to fix: what code saw, above low, and something an edit can change.
+
+    A project command that did not finish is none of that last kind (``unfinished``): it is said, it can
+    hold a pull request, and it costs no turn.
+    """
+    return [n for n in notes if n.backed and n.severity != "low" and not n.unfinished]
 
 
 def holds_pull_request(notes: Sequence[ReviewNote]) -> bool:
@@ -130,6 +145,9 @@ def holds_pull_request(notes: Sequence[ReviewNote]) -> bool:
     It was security notes only, until a run on a real app passed every check by removing a "delete this?"
     confirmation and the note that said so was high, about logic, and held nothing. A draft does not say
     the work failed: the checks passed. It says: read this before merging.
+
+    A project command that did not finish is such a note (``_command_notes``): the project's tests are
+    not known to pass, and a person runs them before the pull request is marked ready.
     """
     return any(n.severity == "high" for n in notes)
 
@@ -513,24 +531,99 @@ def run_commands(project_dir: Path, commands: Sequence[ProjectCommand], timeout:
                 exit_code=code,
                 output_tail=text[-_MAX_OUTPUT_TAIL:],
                 seconds=round(time.monotonic() - started, 2),
+                limit=timeout,
             )
         )
     return runs
 
 
+def _seconds(limit: float | None) -> str:
+    return f"{limit:g} s" if limit is not None else "its time limit"
+
+
+def _not_run(runs: Sequence[CommandRun]) -> str:
+    """``(why): `npm run test`, `npm run lint```, for the commands that could not be run; '' when all of them were."""
+    missed = [run for run in runs if run.status == "not_run"]
+    if not missed:
+        return ""
+    why = missed[0].output_tail.strip()
+    return f"{f' ({why})' if why else ''}: {', '.join(f'`{run.command}`' for run in missed)}"
+
+
+def command_caveats(runs: Sequence[CommandRun]) -> list[str]:
+    """What the project's own commands leave unknown, one plain sentence each. Empty when each passed or failed.
+
+    A command that was stopped at its time limit, or never started, says nothing about the change. A run
+    that passed its checks says these sentences beside "every check proven", so that nobody reads a pass
+    in the browser as "the project's tests pass".
+    """
+    said: list[str] = []
+    for run in runs:
+        if run.status != "timed_out":
+            continue
+        if run.name == "test":
+            said.append(f"The project's tests did not finish: `{run.command}` was stopped after {_seconds(run.limit)}, so they are not known to pass.")
+        else:
+            said.append(f"`{run.command}` did not finish: it was stopped after {_seconds(run.limit)}, so it is not known to pass.")
+    missed = _not_run(runs)
+    if missed:
+        said.append(f"The project's own commands were not run{missed}. They are not known to pass.")
+    return said
+
+
 def _command_notes(runs: Sequence[CommandRun]) -> list[ReviewNote]:
-    return [
-        ReviewNote(
-            severity="medium",
-            category="tests" if run.name == "test" else "other",
-            explanation=f"`{run.command}` fails (exit {run.exit_code}). It was not run before the change, so it may have failed then too.",
-            source="command",
-            backed=True,
-            evidence=run.output_tail,
+    """What each command's ending is as a note. Code ran them, so every note is ``backed``.
+
+    * failed: medium, and a repair is asked for.
+    * did not finish: high, so a pull request stays a draft until a person has run it, and ``unfinished``,
+      so no repair turn is spent on it: the coding agent cannot make a slow suite fast.
+    * could not be run (npm missing, dependencies not installed): one low note for all of them. It holds
+      nothing and repairs nothing; it is there so the person reads that nothing was checked.
+    """
+    notes: list[ReviewNote] = []
+    for run in runs:
+        category: Category = "tests" if run.name == "test" else "other"
+        if run.status == "failed":
+            notes.append(
+                ReviewNote(
+                    severity="medium",
+                    category=category,
+                    explanation=f"`{run.command}` fails (exit {run.exit_code}). It was not run before the change, so it may have failed then too.",
+                    source="command",
+                    backed=True,
+                    evidence=run.output_tail,
+                )
+            )
+        elif run.status == "timed_out":
+            what = "the project's tests are" if run.name == "test" else "it is"
+            notes.append(
+                ReviewNote(
+                    severity="high",
+                    category=category,
+                    explanation=(
+                        f"`{run.command}` did not finish within {_seconds(run.limit)} and was stopped, so {what} not known to pass "
+                        "with this change. Run it yourself before merging. If it needs longer, raise `[review] command_timeout` "
+                        "in contexer.toml."
+                    ),
+                    source="command",
+                    backed=True,
+                    evidence=run.output_tail,
+                    unfinished=True,
+                )
+            )
+    missed = _not_run(runs)
+    if missed:
+        notes.append(
+            ReviewNote(
+                severity="low",
+                category="tests" if any(run.name == "test" and run.status == "not_run" for run in runs) else "other",
+                explanation=f"The project's own commands were not run{missed}. They say nothing about this change; run them yourself before merging.",
+                source="command",
+                backed=True,
+                unfinished=True,
+            )
         )
-        for run in runs
-        if run.status == "failed"
-    ]
+    return notes
 
 
 # -- the agent ---------------------------------------------------------------------------------------
