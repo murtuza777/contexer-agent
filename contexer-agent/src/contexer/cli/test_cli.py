@@ -37,13 +37,14 @@ from rich.markup import escape
 
 from contexer import __version__
 from contexer.appserver import AppStartError, RunningApp, open_app
+from contexer.appserver.reset import starting_data
 from contexer.browser.freeze import Confirmed, ReplayReport, draft_contract, freeze, replay_findings, write_unconfirmed
 from contexer.browser.tools import BrowserSession, credential_secrets
 from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.cli import term
 from contexer.cli.gate_cli import DirOption, UrlOption
 from contexer.contract import ContractStore
-from contexer.contract.models import utc_now
+from contexer.contract.models import UNCHECKED_HEADING, utc_now
 from contexer.crew import challenger as challenger_agent
 from contexer.crew import diagnoser as diagnoser_agent
 from contexer.crew import intent as intent_agent
@@ -670,6 +671,7 @@ class _Job:
         summary = context.format_summary()
         known = set(spec.assumptions)
         written = list(spec.behaviours)
+        start_data = starting_data(self.project, self.session.reset)
         with self.console.status("[dim]Reading the goal...[/dim]"):
             first = await run_intent(
                 spec.goal,
@@ -684,9 +686,10 @@ class _Job:
                 budget=self.budget,
                 secrets=self.credentials,
                 max_steps=self._cap("intent"),
+                start_data=start_data,
             )
         self._spent("intent", first)
-        spec, checks, dropped = first.spec, first.checks, list(first.dropped)
+        spec, checks, dropped, unchecked = first.spec, first.checks, list(first.dropped), first.unchecked
         if first.status != "ok":
             term.note(
                 self.console,
@@ -707,10 +710,11 @@ class _Job:
                     budget=self.budget,
                     secrets=self.credentials,
                     max_steps=self._cap("intent"),
+                    start_data=start_data,
                 )
             self._spent("intent", second)
             # Asked once: whatever the agent would ask now is left for `--correct`.
-            spec, checks, dropped = second.spec, second.checks, dropped + list(second.dropped)
+            spec, checks, dropped, unchecked = second.spec, second.checks, dropped + list(second.dropped), second.unchecked
 
         changed = [b for b in spec.behaviours if b not in written]
         if changed:
@@ -721,6 +725,10 @@ class _Job:
         if assumed:
             term.section(self.console, "Assumptions", "taken without asking; correct one with --correct")
             term.bullets(self.console, [escape(a) for a in assumed])
+        if unchecked:
+            # The drafts are where the Tester starts, so this is about the drafts: it may still find these on the page.
+            term.section(self.console, UNCHECKED_HEADING.rstrip(":"), "no draft check expects these sentences")
+            term.bullets(self.console, [escape(u.line()) for u in unchecked])
         if dropped:
             term.note(self.console, "warn", f"{len(dropped)} draft check(s) were not valid and were dropped.")
         self.result.dropped_checks = [f"{check_id}: {why}" for check_id, why in dropped]

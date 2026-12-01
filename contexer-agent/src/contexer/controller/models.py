@@ -106,6 +106,9 @@ class RunOutcome(BaseModel):
     crew_cost_estimated: bool = False
     # The hash of the checks as they were last approved in this run. The hand-off commits no contract that differs.
     approved_hash: str = ""
+    # Sentences the goal states in quotes that no approved check expects (contract/coverage.py). A run that
+    # ends "every check proven" with any of these has not proven the whole goal, and its reason says so.
+    unchecked: list[str] = Field(default_factory=list)
     # The earlier contracts replayed before the first turn: whether that ran, and the checks ("contract/check")
     # that passed and failed then. None: there was no earlier contract, so nothing was replayed.
     baseline: dict[str, Any] | None = None

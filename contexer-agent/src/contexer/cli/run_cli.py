@@ -63,6 +63,7 @@ from contexer.config.project import (
     load_project_env,
 )
 from contexer.contract import Contract, ContractError, ContractStore
+from contexer.contract.models import UNCHECKED_HEADING
 from contexer.contract.store import AUTOMATIC_APPROVAL
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import Budget, unenforceable
@@ -414,6 +415,12 @@ def _asker(
             console.print()
             console.print("  [dim]Assumed without asking:[/]")
             term.bullets(console, [escape(a) for a in assumptions], indent=4)
+        unchecked = [str(line) for line in request.get("unchecked", [])]
+        if unchecked:
+            # Not dimmed like the assumptions: approving these checks approves leaving these sentences out.
+            console.print()
+            console.print(f"  [yellow]{UNCHECKED_HEADING}[/]")
+            term.bullets(console, [escape(line) for line in unchecked], indent=4)
         console.print()
         contract_id = str(request.get("contract_id") or "")
         if yes:
@@ -442,6 +449,10 @@ def _asker(
             if edited is not None:
                 term.section(console, "The checks as you edited them", "what will count as done")
                 _numbered(console, edited.describe_lines())
+                if edited.unchecked_lines():  # compared again with the checks as they are now
+                    console.print()
+                    console.print(f"  [yellow]{UNCHECKED_HEADING}[/]")
+                    term.bullets(console, [escape(line) for line in edited.unchecked_lines()], indent=4)
                 console.print()
 
     def ask(request: dict[str, Any]) -> dict[str, Any]:

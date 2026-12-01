@@ -26,8 +26,10 @@ from langgraph.types import interrupt
 
 from contexer.agents.base import AgentTurn
 from contexer.appserver import AppStartError, open_app
-from contexer.config.project import dependency_lookup
+from contexer.appserver.reset import starting_data
+from contexer.config.project import ProjectConfigError, dependency_lookup, load_project_config
 from contexer.contract import Contract
+from contexer.contract.models import unchecked_line
 from contexer.controller.models import Attempt
 from contexer.controller.prompts import (
     failure_report,
@@ -128,6 +130,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             origin=(existing.origin if existing is not None else "") or state.get("goal_origin", ""),
             sources=ctx.sources(state, ("issue",)),
             secrets=ctx.secrets(),
+            start_data=_start_data(ctx),
         )
         ctx.intents.save(result.spec)
         ctx.intents.save_checks(result.spec.id, result.checks)
@@ -156,9 +159,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 criteria=criteria,
                 source="llm",
                 origin=state.get("goal_origin", ""),
+                unchecked=result.unchecked,
             )
         else:
-            contract = existing.model_copy(update={"criteria": criteria})
+            contract = existing.model_copy(update={"criteria": criteria, "unchecked": result.unchecked})
         if existing is None or contract.content_hash() != existing.content_hash():
             ctx.store.save(contract)  # a changed contract is not approved any more: its hash differs
         elif correction:
@@ -190,6 +194,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "goal": contract.goal,
                 "checks": contract.describe_lines(),
                 "assumptions": list(spec.assumptions) if spec else [],
+                # What the goal states in quotes and no check expects; code compared the two texts.
+                "unchecked": contract.unchecked_lines(),
                 "source": contract.source,
                 # True when checks that were approved before have changed since.
                 "changed": bool(state.get("approved_hash") or state.get("corrections")),
@@ -785,6 +791,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         already_failing = left.decision.stale_line() if left is not None else ""
         if already_failing:
             reason = f"{reason.replace('Every check proven', 'Every other check proven', 1)} {already_failing}".strip()
+        # "Every check proven" is about the checks. What the goal states and no check expects is said next to it.
+        left_out = [u.sentence for u in ctx.contract.still_unchecked()] if ctx.contract is not None else []
+        if left_out and terminal == "succeeded":
+            reason = f"{reason} {unchecked_line(len(left_out))}".strip()
 
         # Leave the project in the best state that was reached, and never worse than it was found.
         if terminal == "tampered":
@@ -810,6 +820,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         outcome.terminal, outcome.reason = terminal, reason  # type: ignore[assignment]
         outcome.best_attempt = best
         outcome.approved_hash = state.get("approved_hash") or ""
+        outcome.unchecked = left_out
         outcome.final = left
         if left is not None:
             outcome.stale, outcome.regressions = list(left.decision.stale), dict(left.decision.regressions)
@@ -959,6 +970,14 @@ async def _ui_snapshot(ctx: RunContext, goal: str = "") -> str:
         if page.success and page.ui_snapshot.strip():
             parts.append(f"The page at {path}:\n{page.ui_snapshot}")
     return "\n\n".join(part for part in parts if part.strip())
+
+
+def _start_data(ctx: RunContext) -> str:
+    """What ``[app] reset`` puts back before every check, for the Intent agent. Empty when nothing is configured."""
+    try:
+        return starting_data(ctx.project, load_project_config(ctx.project).app.reset)
+    except ProjectConfigError:
+        return ""
 
 
 def _stored_contract(ctx: RunContext, contract_id: str) -> Contract | None:
