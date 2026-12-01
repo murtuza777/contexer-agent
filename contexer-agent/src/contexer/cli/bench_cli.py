@@ -84,7 +84,8 @@ def bench(
     arm: str | None = typer.Option(
         None,
         "--arm",
-        help="Repair suite: alone (one coding turn, nothing else), rules (repair rounds decided by rules), "
+        help="Repair suite: goal (one coding turn told the goal in words, none of the checks: no Contexer at all), "
+        "alone (one coding turn shown the checks, nothing else), rules (repair rounds decided by rules), "
         "agents (the Planner, Triage, the Diagnoser and the review on your model), ladder (agents and --escalate-model). "
         "Without it, the suite's usual run.",
     ),
@@ -483,9 +484,9 @@ def _bench_repair(
         raise typer.BadParameter("--escalate-model and --escalate-after belong to --arm ladder", param_hint="--escalate-model")
     if arm.name == "ladder" and not arm.escalate_model:
         raise typer.BadParameter("--arm ladder needs the second coding model: --escalate-model MODEL", param_hint="--arm")
-    if arm.name == "alone" and repair_only:
+    if arm.name in ("goal", "alone") and repair_only:
         raise typer.BadParameter(
-            "--repair-only gives the first turn nothing to do, and --arm alone has only that turn", param_hint="--repair-only"
+            f"--repair-only gives the first turn nothing to do, and --arm {arm.name} has only that turn", param_hint="--repair-only"
         )
     try:
         create_agent(agent, model).close()  # refuse a name or a turns file that cannot work before anything runs
@@ -493,7 +494,7 @@ def _bench_repair(
         raise typer.BadParameter(str(exc), param_hint="--agent") from exc
     load_project_env(Path.cwd())
     # alone and rules withhold the model of Contexer's own agents; agents and ladder cannot run without it.
-    crew = None if arm.name in ("alone", "rules") else run_cli.crew_model(Path.cwd())
+    crew = None if arm.name in ("goal", "alone", "rules") else run_cli.crew_model(Path.cwd())
     if arm.name in ("agents", "ladder") and crew is None:
         raise typer.BadParameter(
             f"--arm {arm.name} needs a model for Contexer's own agents: run `contexer setup`, or set a model key", param_hint="--arm"

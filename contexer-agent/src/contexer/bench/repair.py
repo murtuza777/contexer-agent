@@ -16,9 +16,13 @@ checks fail on the seeded bug and every fix is a repair, in the session that
 already knows the job.
 
 Arms (EVAL-2). Does Contexer make a cheap coding model deliver what otherwise needs a bigger one, and what
-does each part of the loop add? ``arm`` runs the same bugs under one of four configurations of the product's
+does each part of the loop add? ``arm`` runs the same bugs under one of five configurations of the product's
 own :class:`RunSettings`, all scored the same way (the contract replayed by code at the end):
 
+* ``goal``: one coding turn told only the contract's goal, in words, and that the app does not do all of
+  it. This is the model with no Contexer at all: what a person types into the agent. It is never shown a
+  check, and the contract it was not shown scores it. ``alone`` is not that baseline: its instruction
+  carries the approved checks, which are already Contexer's work.
 * ``alone``: one coding turn with the goal (the run's first instruction, with no Planner brief), and
   nothing else: no repair round, no Triage, no Diagnoser, no review.
 * ``rules``: the repair rounds, decided by the fixed rules (no model for Contexer's agents), no brief, no review.
@@ -99,7 +103,15 @@ class RepairScore(BaseModel):
     switched_fixed: int = 0
 
 
-ARMS = ("alone", "rules", "agents", "ladder")
+ARMS = ("goal", "alone", "rules", "agents", "ladder")
+# One coding turn and nothing after it.
+_ONE_TURN = ("goal", "alone")
+
+GOAL_PROMPT = (
+    "This project is meant to do the following:\n\n{goal}\n\n"
+    "It does not do all of that correctly. Find what is wrong and fix it in the code that is here. "
+    "Do not ask questions. When you are done, say in a line or two what you changed."
+)
 
 # What a report of an arm has and a report of the suite's default run does not: left out of the default's
 # JSON, so that report is the one this suite has always written.
@@ -233,7 +245,7 @@ async def run_repair_bench(
         chosen = chosen[:limit]
 
     started = time.monotonic()
-    report = RepairReport(repair_only=repair_only, rounds=rounds if arm != "alone" else 0, repeats=repeats)
+    report = RepairReport(repair_only=repair_only, rounds=rounds if arm not in _ONE_TURN else 0, repeats=repeats)
     if arm is not None:
         report.arm = arm
         report.arm_settings = {
@@ -244,6 +256,8 @@ async def run_repair_bench(
         }
         if arm == "ladder":
             report.arm_settings["escalate_after"] = settings.escalate_after
+        if arm == "goal":
+            report.arm_settings["first_instruction"] = "goal"
     if sample is not None and sample < len(chosen):
         chosen = sampled(chosen, sample)
         report.sample = sample
@@ -255,7 +269,9 @@ async def run_repair_bench(
         # One whole pass after another, so what changes over the hours of a run touches every bug alike.
         for repeat, (app, bug) in ((r, pair) for r in range(repeats) for pair in chosen):
             workspace = workspaces.setdefault(app.name, Workspace(app))
-            run = await _one(app, bug, workspace, make_agent, settings, repair_only, model, crew_tokens, runner, make_escalation)
+            run = await _one(
+                app, bug, workspace, make_agent, settings, repair_only, model, crew_tokens, runner, make_escalation, arm == "goal"
+            )
             run.repeat = repeat
             report.runs.append(run)
             if on_run is not None:
@@ -277,7 +293,7 @@ def arm_settings(arm: str | None, rounds: int, repair_only: bool, escalate_after
         return RunSettings(max_repair_rounds=repair_rounds, replay_others=False, plan=False)
     if arm not in ARMS:
         raise ValueError(f"no arm named '{arm}': choose {', '.join(ARMS)}")
-    if arm == "alone":
+    if arm in _ONE_TURN:
         # No repair round: the first attempt is the last, so neither Triage nor the Diagnoser is ever reached.
         return RunSettings(max_repair_rounds=0, replay_others=False, plan=False, review=False)
     if arm == "rules":
@@ -293,12 +309,12 @@ def arm_settings(arm: str | None, rounds: int, repair_only: bool, escalate_after
 
 def _check_arm(arm: str | None, repair_only: bool, model: BaseChatModel | None, make_escalation: Callable[[], Any] | None) -> None:
     """Refuse what would make an arm something other than what its name says."""
-    if arm in ("alone", "rules") and model is not None:
+    if arm in (*_ONE_TURN, "rules") and model is not None:
         raise ValueError(f"the {arm} arm runs with no model for Contexer's own agents: the rules decide")
     if arm in ("agents", "ladder") and model is None:
         raise ValueError(f"the {arm} arm needs a model for Contexer's own agents: run `contexer setup`")
-    if arm == "alone" and repair_only:
-        raise ValueError("--repair-only gives the first turn nothing to do, and the alone arm has only that turn")
+    if arm in _ONE_TURN and repair_only:
+        raise ValueError(f"--repair-only gives the first turn nothing to do, and the {arm} arm has only that turn")
     if arm == "ladder" and make_escalation is None:
         raise ValueError("the ladder arm needs a second model: --escalate-model")
     if arm != "ladder" and make_escalation is not None:
@@ -323,6 +339,7 @@ async def _one(
     crew_tokens: int | None,
     runner: CheckRunner | None,
     make_escalation: Callable[[], CodingAgentAdapter] | None = None,
+    goal_only: bool = False,
 ) -> RepairRun:
     run = RepairRun(app=app.name, bug=bug.name)
     started = time.monotonic()
@@ -332,10 +349,12 @@ async def _one(
     try:
         agent = make_agent()
         second = make_escalation() if make_escalation is not None else None
-        driven: CodingAgentAdapter = _ReadsFirst(agent) if repair_only else agent
         contract = next((c for c in app.contracts if c.status == "approved"), None)
         if contract is None:
             raise ValueError(f"{app.name} has no approved contract")
+        driven: CodingAgentAdapter = _ReadsFirst(agent) if repair_only else agent
+        if goal_only:
+            driven = _ToldTheGoal(agent, contract.goal)
         budget = Budget(max_tokens=crew_tokens) if crew_tokens else None
         controller = GraphController(project, driven, settings, runner=runner, model=model, budget=budget, escalation=second)
         outcome: RunOutcome = await controller.run(contract)
@@ -384,6 +403,17 @@ class _ReadsFirst(CodingAgentAdapter):
 
     def stop(self) -> None:
         self.inner.stop()
+
+
+class _ToldTheGoal(_ReadsFirst):
+    """Wraps an agent so that its one turn is told the goal in words and nothing of the checks."""
+
+    def __init__(self, inner: CodingAgentAdapter, goal: str) -> None:
+        super().__init__(inner)
+        self._goal = goal
+
+    async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> AgentTurn:
+        return await self.inner.run_turn(workdir, GOAL_PROMPT.format(goal=self._goal), **kwargs)
 
 
 def _score(mine: list[RepairRun], repair_only: bool) -> RepairScore:
