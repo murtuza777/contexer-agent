@@ -58,6 +58,8 @@ class ScriptedChatModel(BaseChatModel):
     options: list[dict[str, Any]] = Field(default_factory=list)
     bound_tools: list[str] = Field(default_factory=list)
     bound_schemas: list[dict[str, Any]] = Field(default_factory=list)
+    # The tools each call was offered: the names of the binding it was made through.
+    offered: list[list[str]] = Field(default_factory=list)
     # How many callback handlers (tracers) each call carried.
     callbacks_seen: list[int] = Field(default_factory=list)
 
@@ -74,9 +76,12 @@ class ScriptedChatModel(BaseChatModel):
         self.bound_tools = [
             tool["function"]["name"] if isinstance(tool, dict) else getattr(tool, "name", str(tool)) for tool in tools
         ]
-        return self.bind(**kwargs)
+        # The names travel with the binding, so each call says which tools it was made with.
+        return self.bind(offered_tools=tuple(self.bound_tools), **kwargs)
 
     def _next(self, messages: list[BaseMessage], kwargs: dict[str, Any], run_manager: Any = None) -> ChatResult:
+        kwargs = dict(kwargs)
+        self.offered.append(list(kwargs.pop("offered_tools", ())))
         self.seen.append(list(messages))
         self.callbacks_seen.append(len(getattr(run_manager, "handlers", None) or []))
         self.options.append(dict(kwargs))
