@@ -14,7 +14,11 @@ goal would be tested differently. Code keeps the rest in its own hands:
   once; what is still invalid is dropped and reported;
 * after a correction only the checks the agent names are replaced or
   removed. The others are the same objects as before, and a check a replay
-  confirmed cannot be removed by the agent at all.
+  confirmed cannot be removed by the agent at all;
+* the sentences the goal states in quotes are compared with what the checks
+  expect (``contract/coverage.py``). The ones no check expects go back to the
+  agent once, by name; what is still expected by nothing is reported as
+  unchecked, with the agent's reason as its opinion.
 """
 
 from __future__ import annotations
@@ -29,8 +33,9 @@ from urllib.parse import urlsplit
 from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, Field, ValidationError
 
-from contexer.contract.models import slugify
-from contexer.crew.base import AgentSpec, AgentStatus, run_agent
+from contexer.contract.coverage import normalised, unchecked_sentences
+from contexer.contract.models import Unchecked, slugify
+from contexer.crew.base import AgentResult, AgentSpec, AgentStatus, run_agent
 from contexer.crew.budget import Budget
 from contexer.crew.context_sources import ContextSource, quoted_sources
 from contexer.crew.untrusted import quoted_goal, untrusted
@@ -78,6 +83,18 @@ class _FixedChecks(BaseModel):
     checks: list[DraftCheck] = Field(default_factory=list)
 
 
+class Uncheckable(BaseModel):
+    sentence: str = Field(description="The sentence, as the goal writes it.")
+    reason: str = Field("", description="One line: why a browser cannot check that it is shown.")
+
+
+class _Covering(BaseModel):
+    """Checks for the sentences of the goal no check expected, and the sentences that cannot be checked."""
+
+    checks: list[DraftCheck] = Field(default_factory=list, description="Only the checks you add or change.")
+    uncheckable: list[Uncheckable] = Field(default_factory=list)
+
+
 @dataclass
 class IntentResult:
     spec: IntentSpec
@@ -85,6 +102,8 @@ class IntentResult:
     questions: list[Question] = field(default_factory=list)
     # Draft checks that were still invalid after one correction: (id, why).
     dropped: list[tuple[str, str]] = field(default_factory=list)
+    # Sentences the goal states in quotes that no check expects, after the agent was told of them once.
+    unchecked: list[Unchecked] = field(default_factory=list)
     status: AgentStatus = "ok"
     steps: int = 0
     tokens_in: int = 0
@@ -115,6 +134,7 @@ async def run_intent(
     sources: Sequence[ContextSource] = (),
     secrets: Sequence[str] = (),
     max_steps: int = DEFAULT_MAX_STEPS,
+    start_data: str = "",
 ) -> IntentResult:
     """Write or update the intent for ``goal``.
 
@@ -122,6 +142,7 @@ async def run_intent(
     correction affects change. With ``assume``, nothing is asked. ``secrets`` are
     masked in what the model is sent (the page may show the ``[auth]`` password). Of ``sources``
     (``crew/context_sources.py``) only the comments on the issue are used: they say more about what is wanted.
+    ``start_data`` is what ``[app] reset`` puts back before every check (``appserver/reset.py: starting_data``).
     """
     spec = stored or IntentSpec(id=slugify(goal), goal=goal.strip())
     if correction and correction.strip():
@@ -137,13 +158,16 @@ async def run_intent(
         timeout=_TIMEOUT,
         max_output_tokens=_MAX_OUTPUT_TOKENS,
     )
-    task = _task(spec, existing, repo_summary, ui_snapshot, updating=bool(correction), assume=assume, origin=origin, sources=sources)
+    shown = _Shown(spec.goal, origin, repo_summary, ui_snapshot, start_data, tuple(sources))
+    task = _task(spec, existing, shown, updating=bool(correction), assume=assume)
     ran = await run_agent(agent, model, [], task, run_dir=run_dir, secrets=list(secrets), budget=budget)
     result.status, result.error, result.steps = ran.status, ran.error, ran.steps
     result.tokens_in, result.tokens_out, result.cost_usd = ran.tokens_in, ran.tokens_out, ran.cost_usd
     result.tokens_cached, result.model = ran.tokens_cached, ran.model
     if not isinstance(ran.output, IntentDraft):
-        return result  # the correction is already in the spec; the checks are untouched
+        # The correction is already in the spec; the checks are untouched, and what they leave out is still said.
+        result.unchecked = [Unchecked(sentence=sentence) for sentence in _unexpected(spec, existing)]
+        return result
     draft = ran.output
 
     behaviours = [_capped(line) for line in (" ".join(b.split()) for b in draft.behaviours) if line][:MAX_BEHAVIOURS]
@@ -178,13 +202,7 @@ async def run_intent(
             max_output_tokens=_MAX_OUTPUT_TOKENS,
         )
         again = await run_agent(fixing, model, [], _fix_task(invalid), run_dir=run_dir, secrets=list(secrets), budget=budget)
-        result.steps += again.steps
-        result.tokens_in += again.tokens_in
-        result.tokens_out += again.tokens_out
-        result.tokens_cached += again.tokens_cached
-        result.model = again.model or result.model
-        if again.cost_usd is not None:
-            result.cost_usd = (result.cost_usd or 0.0) + again.cost_usd
+        _add_usage(result, again)
         wanted = {check_id for check_id, _raw, _why in invalid}
         fixed = [c for c in again.output.checks if c.id in wanted] if isinstance(again.output, _FixedChecks) else []
         fixed_valid, still_invalid = _validated(fixed)
@@ -209,36 +227,100 @@ async def run_intent(
             result.spec = result.spec.model_copy(update={"assumptions": _merged(result.spec.assumptions, still_guessed)})
 
     result.checks = _merge(existing, valid, set(draft.remove_checks), updating=bool(correction))
+
+    # What the goal states in quotes and no check expects goes back once, by name. Code compares the two
+    # texts before and after; the agent's part is to write the missing checks, or to say why it cannot.
+    missing = _unexpected(result.spec, result.checks)
+    reasons: dict[str, str] = {}
+    if missing:
+        covering = AgentSpec(
+            name="intent",
+            system_prompt=intent_prompt(),
+            output_schema=_Covering,
+            max_steps=max_steps,
+            timeout=_TIMEOUT,
+            max_output_tokens=_MAX_OUTPUT_TOKENS,
+        )
+        cover_task = _cover_task(result.spec, result.checks, shown, missing)
+        again = await run_agent(covering, model, [], cover_task, run_dir=run_dir, secrets=list(secrets), budget=budget)
+        _add_usage(result, again)
+        if isinstance(again.output, _Covering):
+            added, not_valid = _validated(again.output.checks)
+            result.dropped += [(check_id, why) for check_id, _raw, why in not_valid]
+            # Not sent back a second time: a check that opens an address nobody gave is kept, and the guess is said.
+            guesses = [
+                f"The check '{c.id}' opens {address}, which is a guess: neither the goal nor the app's page gave that address."
+                for c in added
+                if known and (address := _guessed_address(c.check, known))
+            ]
+            if guesses:
+                result.spec = result.spec.model_copy(update={"assumptions": _merged(result.spec.assumptions, guesses)})
+            result.checks = _merge(result.checks, added, set(), updating=True)
+            reasons = {normalised(u.sentence).strip('"'): _capped(" ".join(u.reason.split())) for u in again.output.uncheckable}
+    result.unchecked = [
+        Unchecked(sentence=sentence, reason=reasons.get(sentence, "")) for sentence in _unexpected(result.spec, result.checks)
+    ]
     return result
 
 
-def _task(
-    spec: IntentSpec,
-    existing: list[SavedCheck],
-    repo_summary: str,
-    ui_snapshot: str,
-    *,
-    updating: bool,
-    assume: bool,
-    origin: str = "",
-    sources: Sequence[ContextSource] = (),
-) -> str:
-    if origin.strip():  # an issue anyone can write: quoted, and not called the person's words
-        parts = ["## The goal", quoted_goal(spec.goal, origin)]
-    else:
-        parts = ["## The goal, in the person's words", spec.goal.strip()]
+def _add_usage(result: IntentResult, again: AgentResult) -> None:
+    """Count one more round of the agent in what the whole run of it used."""
+    result.steps += again.steps
+    result.tokens_in += again.tokens_in
+    result.tokens_out += again.tokens_out
+    result.tokens_cached += again.tokens_cached
+    result.model = again.model or result.model
+    if again.cost_usd is not None:
+        result.cost_usd = (result.cost_usd or 0.0) + again.cost_usd
+
+
+def _unexpected(spec: IntentSpec, checks: Sequence[SavedCheck]) -> list[str]:
+    """The sentences the goal and the corrections state in quotes that none of ``checks`` expects."""
+    drafted = [c.check for c in checks]
+    found: list[str] = []
+    for said in (spec.goal, *(c.text for c in spec.corrections)):  # each read alone: a stray quote in one pairs with nothing in the next
+        found += [sentence for sentence in unchecked_sentences(said, drafted) if sentence not in found]
+    return found
+
+
+@dataclass(frozen=True)
+class _Shown:
+    """What the agent is shown besides the intent and its checks, the same in every round."""
+
+    goal: str
+    origin: str = ""
+    repo_summary: str = ""
+    ui_snapshot: str = ""
+    start_data: str = ""
+    sources: tuple[ContextSource, ...] = ()
+
+    def goal_parts(self) -> list[str]:
+        if self.origin.strip():  # an issue anyone can write: quoted, and not called the person's words
+            return ["## The goal", quoted_goal(self.goal, self.origin)]
+        return ["## The goal, in the person's words", self.goal.strip()]
+
+    def app_parts(self) -> list[str]:
+        parts: list[str] = []
+        if self.repo_summary.strip():
+            parts += ["", "## The project", untrusted("project", self.repo_summary)]
+        if self.ui_snapshot.strip():
+            parts += ["", "## The app's page right now", untrusted("page", self.ui_snapshot)]
+        if self.start_data.strip():
+            parts += ["", "## The data every check starts from", untrusted("data", self.start_data)]
+        return parts
+
+
+def _task(spec: IntentSpec, existing: list[SavedCheck], shown: _Shown, *, updating: bool, assume: bool) -> str:
+    parts = shown.goal_parts()
     if spec.behaviours or spec.corrections or spec.assumptions:
         parts += ["", "## What is already written down about this feature", spec.as_text()]
-    discussion = quoted_sources(sources, only=("issue",))
+    discussion = quoted_sources(shown.sources, only=("issue",))
     if discussion:
         parts += ["", "## The discussion on the issue", ISSUE_DISCUSSION_NOTE, *discussion[:-1]]
     if existing:
         parts += ["", "## Checks this feature already has"]
         parts += [f"- {c.id} ({c.source}): {c.description}" for c in existing]
-    if repo_summary.strip():
-        parts += ["", "## The project", untrusted("project", repo_summary)]
-    if ui_snapshot.strip():
-        parts += ["", "## The app's page right now", untrusted("page", ui_snapshot)]
+    parts += shown.app_parts()
     parts.append("")
     if updating and spec.corrections:
         parts.append(
@@ -268,6 +350,33 @@ def _fix_task(invalid: list[tuple[str, dict[str, Any], str]]) -> str:
     for check_id, raw, why in invalid:
         parts += [f"- {check_id}: {why}", f"  you wrote: {raw!r}"[:1200]]
     parts += ["", "Return only these checks. A check that cannot be made valid may be left out."]
+    return "\n".join(parts)
+
+
+def _cover_task(spec: IntentSpec, checks: Sequence[SavedCheck], shown: _Shown, missing: list[str]) -> str:
+    """The one round for the sentences no check expects: the same goal, page and data, the draft so far, the sentences."""
+    named = "\n".join(f'- "{sentence}"' for sentence in missing)
+    parts = shown.goal_parts()
+    if spec.corrections:
+        parts += ["", "## Corrections from the person (these override the goal)", *[f"- {c.text}" for c in spec.corrections]]
+    parts += shown.app_parts()
+    parts += ["", "## Your draft checks so far"]
+    for check in checks:
+        parts += [f"- {check.id}: {check.description}", *[f"    {line}" for line in check.check.describe_lines()]]
+    parts += [
+        "",
+        "The goal states these sentences in quotes, and no draft check expects any of them:",
+        "",
+        # From an issue anyone can write, a quoted sentence is still that issue's text.
+        untrusted("issue", named) if shown.origin.strip() else named,
+        "",
+        "For each one, add a check that expects exactly that text: the whole sentence as the goal writes it, in a "
+        'text locator or in "equals" or "contains", after the steps that make the app show it. A sentence with a '
+        'value replaced by a placeholder ("<value>") expects nothing, so use the values the goal and the starting '
+        "data give. Give a new check a new id; to change one of your draft checks, return it whole with the same id. "
+        "If a browser cannot check that a sentence is shown, write no check for it: list it in `uncheckable` with "
+        "the reason in one line. Return only the checks you add or change.",
+    ]
     return "\n".join(parts)
 
 
