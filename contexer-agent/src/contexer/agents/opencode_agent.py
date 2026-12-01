@@ -20,6 +20,7 @@ import httpx
 
 from contexer.agents.base import AgentTurn, CodingAgentAdapter, ProgressFn
 from contexer.agents.claude_code import agent_env
+from contexer.checkpoint.shadow import SECRET_FILES
 from contexer.opencode.adapter import OpenCodeAdapter
 from contexer.opencode.models import ExecutionStatus
 from contexer.procutil import ProcessTree, spawn_tree
@@ -161,9 +162,45 @@ class OpenCodeAgent(CodingAgentAdapter):
 # The rule is the first layer. A shell command can still write there, and the tamper guard catches that.
 PROTECTED_EDIT_PATTERNS = (".contexer/**", "**/.contexer/**")
 
+# The project's secret files, refused to OpenCode's `read` tool and to its shell. Seen in a field test: the coding
+# agent ran `cat .env`, then signed in to the app with the test account it found there.
+# OpenCode's `permission` config (https://opencode.ai/docs/permissions; the page as of 1.4.3, the version this was
+# written against: https://github.com/anomalyco/opencode/blob/v1.4.3/packages/web/src/content/docs/permissions.mdx):
+# `read` matches the file's path, `bash` matches each parsed command, `*` is any run of characters, and the last
+# rule that matches wins. OpenCode itself denies `*.env` and `*.env.*` to `read`; it has no rule for .dev.vars,
+# and none for the shell.
+SECRET_READ_PATTERNS = tuple(f"*{name}" for name in SECRET_FILES)
+# The file as an argument of a command: `cat .env`, `grep KEY apps/web/.env -n`. The space before the name is what
+# keeps `grep -rn process.env src` allowed. A deny-list of command text is a first layer and no more: a script
+# that opens the file, a quoted name or a pattern (`cat .e*`) is not matched.
+SECRET_SHELL_PATTERNS = tuple(
+    pattern for name in SECRET_FILES for pattern in (f"* {name}", f"* {name} *", f"* */{name}", f"* */{name} *")
+)
+
+
+def _with_denials(current: object, denied: tuple[str, ...], default: str | None = None) -> dict[str, str]:
+    """A permission's rules with ``denied`` refused. The denials go last, because the last rule that matches wins.
+
+    ``current`` is what the person's own configuration holds for it: one word for everything, rules by pattern,
+    or nothing. ``default`` is the rule for everything else when they gave none; with None there is no such
+    rule, and theirs (or OpenCode's own) stands.
+    """
+    rules: dict[str, str] = {}
+    if isinstance(current, str):
+        rules["*"] = current
+    elif isinstance(current, dict):
+        rules = {str(k): str(v) for k, v in current.items()}
+    if default is not None and "*" not in rules:
+        rules = {"*": default, **rules}
+    for pattern in denied:
+        rules.pop(pattern, None)
+        rules[pattern] = "deny"
+    return rules
+
 
 def opencode_env() -> dict[str, str]:
-    """The environment for `opencode serve`: the agent environment, plus a rule that denies edits under .contexer/."""
+    """The environment for `opencode serve`: the agent environment, plus rules that deny edits under .contexer/
+    and reading the project's secret files."""
     env = agent_env()
     raw = env.get("OPENCODE_CONFIG_CONTENT", "").strip()
     try:
@@ -174,14 +211,9 @@ def opencode_env() -> dict[str, str]:
         return env
     permission = config.get("permission")
     permission = dict(permission) if isinstance(permission, dict) else {}
-    edit = permission.get("edit")
-    rules: dict[str, str] = {"*": edit if isinstance(edit, str) else "allow"}
-    if isinstance(edit, dict):
-        rules = {"*": "allow", **{str(k): str(v) for k, v in edit.items()}}
-    for pattern in PROTECTED_EDIT_PATTERNS:
-        rules.pop(pattern, None)
-        rules[pattern] = "deny"  # last, because the last rule that matches wins
-    permission["edit"] = rules
+    permission["edit"] = _with_denials(permission.get("edit"), PROTECTED_EDIT_PATTERNS, default="allow")
+    permission["read"] = _with_denials(permission.get("read"), SECRET_READ_PATTERNS)
+    permission["bash"] = _with_denials(permission.get("bash"), SECRET_SHELL_PATTERNS)
     config["permission"] = permission
     # No language servers, unless the person asked for them. Seen in a live run: after its first edit
     # OpenCode waited 45 seconds for a TypeScript server, then began downloading and building an ESLint

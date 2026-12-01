@@ -221,11 +221,42 @@ def test_the_deny_rule_is_added_to_a_config_the_user_already_passes(monkeypatch)
     mine = {"theme": "dark", "permission": {"bash": "ask", "edit": "allow"}}
     monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", json.dumps(mine))
     merged = json.loads(opencode_env()["OPENCODE_CONFIG_CONTENT"])
-    assert merged["theme"] == "dark" and merged["permission"]["bash"] == "ask"
+    # "ask" is still the rule for every command; the denials for the secret files follow it (SEC-11).
+    assert merged["theme"] == "dark" and merged["permission"]["bash"]["*"] == "ask"
+    assert list(merged["permission"]["bash"])[0] == "*"
     assert merged["permission"]["edit"][PROTECTED_EDIT_PATTERNS[0]] == "deny"
     # Something that is not JSON is the user's mistake to see: it is passed on untouched.
     monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", "{not json")
     assert opencode_env()["OPENCODE_CONFIG_CONTENT"] == "{not json"
+
+
+def test_opencode_is_started_with_rules_that_refuse_the_secret_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Found in a field test (SEC-11): the coding agent ran `cat .env` and signed in with the test account it
+    found there. OpenCode's own rules refuse `.env` to its read tool only, and say nothing of `.dev.vars`."""
+    import json
+
+    from contexer.agents.opencode_agent import PROTECTED_EDIT_PATTERNS, opencode_env
+
+    monkeypatch.delenv("OPENCODE_CONFIG_CONTENT", raising=False)
+    config = json.loads(opencode_env()["OPENCODE_CONFIG_CONTENT"])
+    permission = config["permission"]
+
+    # The read tool: the path it is asked for, whole. No "*" rule of ours, so the person's own rule for other files stands.
+    assert permission["read"]["*.env"] == "deny" and permission["read"]["*.dev.vars"] == "deny"
+    assert "*" not in permission["read"]
+    # The shell: the file as an argument. Text that only contains ".env" (`grep -rn process.env src`) is not refused.
+    assert permission["bash"]["* .env"] == "deny" and permission["bash"]["* */.dev.vars"] == "deny"
+    assert "*" not in permission["bash"] and not any(pattern.startswith("*.") for pattern in permission["bash"])
+    # What was there before is still there.
+    assert permission["edit"]["*"] == "allow" and all(permission["edit"][p] == "deny" for p in PROTECTED_EDIT_PATTERNS)
+    assert config["lsp"] is False
+
+    # A person's own rules are kept, and the denials come after them: the last rule that matches wins.
+    mine = {"permission": {"bash": "ask", "read": {"*.env": "allow", "*": "allow"}}}
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", json.dumps(mine))
+    merged = json.loads(opencode_env()["OPENCODE_CONFIG_CONTENT"])["permission"]
+    assert list(merged["bash"])[0] == "*" and merged["bash"]["*"] == "ask" and merged["bash"]["* .env"] == "deny"
+    assert list(merged["read"])[0] == "*" and merged["read"]["*.env"] == "deny"
 
 
 def test_opencode_is_started_without_its_language_servers(monkeypatch: pytest.MonkeyPatch) -> None:
