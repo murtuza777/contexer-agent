@@ -38,7 +38,7 @@ from contexer.checkpoint.shadow import TOOL_LEFTOVERS
 from contexer.contract import Contract
 from contexer.contract.models import UNCHECKED_HEADING, unchecked_line
 from contexer.contract.store import AUTOMATIC_APPROVAL, CONTEXER_DIR, CONTRACTS_DIR
-from contexer.crew.reviewer import holds_pull_request, prescan
+from contexer.crew.reviewer import found_by, holds_pull_request, prescan
 from contexer.crew.triage import MOVE_LABELS
 from contexer.evidence.screenshots import CheckScreenshot, check_screenshots
 from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
@@ -772,7 +772,8 @@ def _review_lines(outcome: RunOutcome) -> list[str]:
         "### Review",
         "",
         "What reading the diff found after the checks passed. A note does not change the verdict: the checks "
-        "decide that. \"A program\" means code saw it in the diff or ran a command; \"a model\" is advice.",
+        "decide that. \"A program\" means code saw it in the diff or ran a command; \"a model\" is advice, unless a "
+        "program ran a test the model wrote and says what it saw.",
         "",
         "| Severity | About | Where | Found by | Note |",
         "|---|---|---|---|---|",
@@ -780,7 +781,7 @@ def _review_lines(outcome: RunOutcome) -> list[str]:
     for note in outcome.review:
         file = _code(note.file).replace("|", "\\|")  # in a table a bar ends the cell, inside a code span too
         where = f"`{file}:{note.line}`" if file and note.line else (f"`{file}`" if file else "")
-        by = "a program" if note.backed else "a model"
+        by = found_by(note)
         lines.append(f"| {note.severity} | {note.category} | {where} | {by} | {_md(note.explanation, 400)} |")
     return [*lines, ""]
 

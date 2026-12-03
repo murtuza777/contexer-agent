@@ -18,6 +18,11 @@ _TRIAGE_CALLS, _TRIAGE_TOKENS = 1, (2_500, 100)
 _PLANNER_CALLS, _PLANNER_TOKENS = 12, (6_000, 300)  # once, before the first coding turn; not measured live yet
 _DIAGNOSER_CALLS, _DIAGNOSER_TOKENS = 15, (6_000, 250)
 _REVIEWER_CALLS, _REVIEWER_TOKENS = 12, (5_000, 200)
+# The Prover, asked for tests after a review that left notes above low. Measured on a real app with
+# DeepSeek V4.1 Flash (2026-12-03): 3 calls and 17,256 tokens once, 8 calls and 65,135 once.
+_PROVER_CALLS, _PROVER_TOKENS = 8, (8_000, 400)
+# The Referee reads the tests that failed: one call with no tools, 2,562 tokens in when it was measured.
+_REFEREE_CALLS, _REFEREE_TOKENS = 2, (3_000, 500)
 
 
 class RunEstimate(BaseModel):
@@ -73,6 +78,8 @@ def estimate_run(
     if review:
         for _ in range(2 if rounds else 1):  # the pass, and the pass after the one repair a review may ask for
             uses.append(("reviewer", reviewer_steps, _REVIEWER_TOKENS))
+            uses.append(("reviewer", _PROVER_CALLS, _PROVER_TOKENS))  # counted with the review it belongs to
+            uses.append(("reviewer", _REFEREE_CALLS, _REFEREE_TOKENS))
     if price is None and (input_usd_per_mtok is not None or output_usd_per_mtok is not None):
         rate_in, rate_out = input_usd_per_mtok or 0.0, output_usd_per_mtok or 0.0
         price = lambda _agent, tokens_in, tokens_out: (tokens_in * rate_in + tokens_out * rate_out) / 1_000_000  # noqa: E731

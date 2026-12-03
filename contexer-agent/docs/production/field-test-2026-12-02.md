@@ -73,9 +73,9 @@ Found by reading the runs' own records. Each is a ticket.
    (`AGT-6`).
 6. A check could not upload a file, and every check of a run started from the same data, so two
    states of one page could not both be checked (`DX-6`, `DX-7`, built the next day).
-7. Not built yet: a model's review note never starts a repair, even when it is right (in run 2 the
-   reviewer named two real faults, one of them a name the goal listed); `contract draft` and `run`
-   draft checks in two different ways.
+7. A model's review note never starts a repair, even when it is right (in run 2 the reviewer named
+   two real faults, one of them a name the goal listed): `AGT-7`, built the next day, below. Not
+   built yet: `contract draft` and `run` draft checks in two different ways.
 
 ## What worked
 
@@ -140,6 +140,33 @@ Two faults showed on the way, both fixed the same day. A click on the button nam
 pressed "Cancel upload", because a name is matched as a part and the first match is taken
 (`REL-16`). And on a dev server that had not compiled yet, sign-in was judged failed a moment
 before the browser reached the app (`REL-17`); the second replay passed.
+
+## A note that a test proves, built and tried the next day
+
+`AGT-7` lets a review note ask for a repair when a unit test written for it fails. It was tried on
+this app on 2026-12-03, same models, and what the app showed changed the design twice.
+
+| What was tried | What happened |
+| --- | --- |
+| The Reviewer is told in its prompt that a note with a test gets fixed | Two reviews of run 3's change, 12 steps each: 5 notes and 3 notes, no test. With 20 steps: one test |
+| A call of its own (the Prover) is given run 2's review notes | 3 steps, 17,256 tokens, two tests. One failed on an assertion, one passed |
+| A whole run of run 2's contract, from the same start | The review left 2 notes with 2 tests. One did not finish in 120 s. One failed and started a repair turn |
+| That repair | The test was wrong. The turn broke a check and was undone; attempt 1 stood. 47m 20s, about 22 of them on the wrong test |
+| A third call (the Referee) reads that test against the goal, without the note | Set aside, 3 times of 3, about 2,300 tokens a call |
+
+The wrong test expected no sign for an eGFR of 52 in mL/min/1.73m2, the unit eGFR is printed in,
+and quoted the goal's sentence about the units of HbA1c and LDL. The sentence is in the goal and
+the test did fail, so code had nothing against it. The check that the page shows the eGFR sign is
+what undid the repair. Without that check the run would have ended with a regression and a test
+that pins it. So a failing test is now read once more, by a call that sees the goal and the test
+and not the argument for it, and that can only say no.
+
+The second test of that run, run by hand afterwards, passed: its note was wrong too, and a passing
+test would have said so. It took 167 s on a laptop with 0.5 GB of memory free, where the same kind
+of file takes 15 s when idle. The limit for one test file is 300 s now.
+
+Not seen yet on a real app: a right test going through a repair and being kept. That path is
+proven by scripted tests only.
 
 ## What this says about the benchmark
 
