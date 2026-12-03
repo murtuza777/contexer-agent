@@ -136,7 +136,7 @@ the expectation is the right one.
 seeded reports, the same page with none ("Nothing in your reports stands out."), and a report
 uploaded through the Reports page and found in the list. 3 of 3 proven, 32 s.
 
-Two faults showed on the way, both filed and not built. A click on the button named "Upload"
+Two faults showed on the way, both fixed the same day. A click on the button named "Upload"
 pressed "Cancel upload", because a name is matched as a part and the first match is taken
 (`REL-16`). And on a dev server that had not compiled yet, sign-in was judged failed a moment
 before the browser reached the app (`REL-17`); the second replay passed.

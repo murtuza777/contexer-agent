@@ -92,6 +92,14 @@ Found in a field test on a real app with an open model:
 
 ### Fixed
 
+- **A step acts on the element with exactly the name the check gives.** A click on the button named
+  "Upload" pressed "Cancel upload", which came first on the page, because a name is matched as a part
+  of a name. An element whose name or text is exactly what the check says is now taken before one that
+  only contains it. When several are still left, the first is used as before, and a failed check says
+  how many the step matched (`REL-16`).
+- **Sign-in waits for a slow first page.** The `[auth]` flow's expectations now get at least 20 s. On a
+  dev server that had not compiled yet, a sign-in that worked was judged failed after 2 s. A sign-in
+  that really fails is reported up to 20 s later than before (`REL-17`).
 - **A run no longer ends on a bare "Succeeded" when something did not finish.** A project command the
   review stopped at its time limit is now a high note, kept in `run.json` with its seconds and limit, and
   holds a pull request as a draft; it starts no repair turn. A coding turn stopped at its time limit is
