@@ -1097,6 +1097,7 @@ default_model, opencode_id, native_agent, local, note)`:
 | `cerebras` | `CEREBRAS_API_KEY` | api.cerebras.ai/v1 | — | — |
 | `nvidia` | `NVIDIA_API_KEY` | integrate.api.nvidia.com/v1 | — | — |
 | `ollama` | `OLLAMA_API_KEY` | localhost:11434/v1 (local, no key needed) | — | — |
+| `claude-code` | none: the `claude` CLI's own login | none: one `claude -p` per call, tools off (`llm/agent_cli.py`) | `default` (the model Claude Code is set to) | Claude Code |
 | `custom` | `CONTEXER_CUSTOM_API_KEY` | `--base-url` | — | — |
 
 Providers without a native agent build through OpenCode as

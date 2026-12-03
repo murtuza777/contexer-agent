@@ -6,6 +6,15 @@ Milestone I, spending less on models: [the plan](docs/production/cost.md).
 
 ### Added
 
+- **Contexer's own model can be your Claude Code login, with no API key.** `contexer setup --provider
+  claude-code` asks for no key: every call Contexer makes (drafting the checks, each step of its
+  agents) is one `claude -p` with its tools off, in an empty folder, on the login `claude` already
+  has. An agent's tools are described in the message and the calls it names come back as ordinary tool
+  calls, so the Tester, the Reviewer and the others run as on any model. Setup suggests Claude Code as
+  the coding agent on the same model: one model for checking and for coding. Tried live with no key
+  set: setup proved an answer and a tool call, `contexer contract draft` drafted five checks, and an
+  agent ran a tool and handed in its answer. A call takes a few seconds longer than over an API, and a
+  dollar limit needs prices in `[agents]` (`MOD-9`).
 - **OpenCode is held to the approved checks, from inside OpenCode.** `contexer init --agent opencode`
   registers the MCP server in `opencode.json` and installs a small plugin
   (`.opencode/plugins/contexer.js`). When a session goes idle the plugin replays the approved checks; if

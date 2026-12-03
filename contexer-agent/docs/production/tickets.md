@@ -30,6 +30,7 @@ Not listed: what was fixed on 2026-11-24 ([audit.md](audit.md) §4).
 | H | REL-9, REL-10, REL-11, DOC-2, CLN-1 |
 | I | COST-5, COST-6, COST-7, COST-8, CTX-6, MOD-6, MOD-7, MOD-8, EVAL-4, EVAL-5, REL-12 ([cost.md](cost.md)) |
 | J | AGT-5, AGT-6, SEC-11, REL-13, REL-14, REL-15, DX-6, DX-7; open: AGT-7, CLN-2, REL-16, REL-17 ([field test](field-test-2026-12-02.md)) |
+| K | DX-8, MOD-9; open: MOD-10, DX-9 (first setup as a new user, 2026-12-03) |
 
 Critical path: SEC-1 → SEC-2 → SEC-4 → REL-1 → REL-3 → REL-5 → INT-1 →
 INT-2 → DX-1 → DX-3 → DOC-1 → REL-11. BRIEF-1 runs beside INT-1.
@@ -1791,3 +1792,68 @@ with the code, not from the audit.
   EVAL-1. **Needs the owner:** the small and open models deployed.
 - **Do.** From the matrix, state for each agent the cheapest measured model
   that did as well as the baseline, and have `contexer setup` offer it.
+
+## Milestone K: first setup as a new user (2026-12-03)
+
+Found by setting Contexer up from nothing with an Azure AI Foundry key, and
+asking why there are two or three models to choose.
+
+### DX-8 Setup on Azure offers your deployments, and a model that fails is asked for again
+- **Type.** Bug, developer experience. **Priority.** P1. **Effort.** S.
+- **Problem.** On Azure the model list was every model Azure sells (505
+  rows, image and speech models first) and the suggested default was
+  `dall-e-3-3.0`. It answered 404, setup ended with "Nothing was saved",
+  and the provider, the endpoint and the key had to be typed again. The
+  endpoint was asked for in the words of the `custom` provider, and
+  "Model for drafting checks" did not say the model also runs the agents.
+- **Built 2026-12-03.** `llm/discovery.py: list_models` lists an Azure
+  resource's deployments (`/openai/deployments?api-version=2023-03-15-preview`,
+  which answers with only the resource key) with the model each serves,
+  and nothing when Azure will not list them. In `cli/setup_cli.py` a model
+  that does not answer is asked for again at the prompt, a key the provider
+  accepted is saved at once, the endpoint is asked for as an Azure endpoint
+  and read from `AZURE_OPENAI_ENDPOINT`, and the question says what the
+  model is for. Tests in `tests/test_byok.py`. Tried live on a resource
+  with two deployments: both listed, `dall-e-3-3.0` refused and asked
+  again, the suggested deployment answered and was saved.
+
+### MOD-9 Contexer's own model can be your Claude Code login, with no API key
+- **Type.** Models, developer experience. **Priority.** P1. **Effort.** M.
+- **Problem.** Setup asks for an API key and a model for Contexer's own
+  work and then for a coding agent with a model of its own. Someone with
+  Claude Code signed in and no key could not run Contexer's agents. MCP
+  does not solve it: the MCP server calls no model, and Claude Code does
+  not offer MCP sampling (anthropics/claude-code#1785).
+- **Built 2026-12-03.** `llm/agent_cli.py`: the `claude-code` provider.
+  One call is one `claude -p` with `--tools ""`, no session, no settings
+  and no MCP server, started in an empty folder, the message on stdin.
+  `ClaudeCodeProvider` is the text call that drafts checks.
+  `ClaudeCodeChatModel` is the chat model of the agents: the tools are
+  described in the message, the model answers `{"calls": [...]}`, and the
+  loop in `crew/base.py` gets ordinary tool calls. Token counts come from
+  the CLI's result. A cancelled call kills its process. Setup offers it
+  when `claude` is installed, asks for no key, and gives the coding agent
+  the same model. Tests in `tests/test_agent_cli.py`.
+- **Tried live, no API key set.** Setup: an answer in 5.7 s and a tool
+  call. `contexer contract draft` on the demo app: five checks, all
+  replayed. One agent with one tool: `ok` in 2 steps, 9 s, 2,452 tokens in.
+- **Not done.** A whole `contexer run` and `contexer test` on it have not
+  been timed. A picture in a tool result is left out (the CLI takes text),
+  so the Tester works from the page's text alone. No price: a dollar limit
+  needs `[agents]` rates.
+
+### MOD-10 Contexer's own model from a Codex or an OpenCode login
+- **Type.** Models. **Priority.** P2. **Effort.** M. **Depends on.** MOD-9.
+  **Needs the owner:** the Codex CLI installed and signed in.
+- **Do.** The same provider shape over `codex exec` and over an OpenCode
+  server, for someone signed in there with no API key. With a key Contexer
+  holds, OpenCode already shares it.
+
+### DX-9 One key on Azure: OpenCode builds on the deployment setup proved
+- **Type.** Developer experience. **Priority.** P2. **Effort.** S.
+- **Problem.** Azure has no OpenCode id in the catalogue, so setup cannot
+  give OpenCode the deployment it proved and suggests another agent. It
+  works with a hand-written OpenCode config (the `azure` provider,
+  `baseURL` the endpoint without `/v1`), tried live on 2026-11-18.
+- **Do.** Contexer adds that provider to the OpenCode configuration it
+  already injects for a run, and setup offers OpenCode on the deployment.

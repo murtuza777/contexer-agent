@@ -119,9 +119,28 @@ contexer setup     # choose a provider, paste your key, pick a model; it is test
 contexer doctor    # everything Contexer needs, with the fix for anything missing
 ```
 
-Fifteen providers are supported (`contexer models --providers`), among them
+Sixteen providers are supported (`contexer models --providers`), among them
 Anthropic, OpenAI, Azure and OpenRouter (which has free models). Keys can
 also come from the environment or the project's `.env`.
+
+**Two models, or one.** Contexer calls a model for its own work (drafting
+the checks, the Tester, the Reviewer), and the coding agent has a model of
+its own. Setup asks for the first and then for the agent. To have one model
+do both:
+
+- **No API key, Claude Code signed in:** `contexer setup --provider
+  claude-code`. Every call Contexer makes is one `claude -p` with its tools
+  off, in an empty folder, on the login `claude` already has. Contexer
+  reads no credential. Each call starts a process, so a step takes a few
+  seconds longer than over an API, the calls count against the same plan
+  as your coding, and a dollar limit needs prices in `[agents]`.
+- **One API key:** choose OpenCode as the coding agent. Setup gives it the
+  same provider and model it proved for Contexer.
+
+Inside a coding agent (section 4) Contexer's MCP tools call no model at
+all: they replay checks and report. They cannot borrow the agent's model
+for drafting, because Claude Code does not offer that part of MCP
+(sampling).
 
 ### 3.4 Test an app: `contexer test`
 

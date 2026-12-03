@@ -38,6 +38,8 @@ class ProviderSpec:
     note: str = ""
     # Variable that holds the endpoint, for providers where every user has their own (Azure).
     base_url_env: str = ""
+    # The coding agent CLI whose own login answers, for a provider with no key and no endpoint (`llm/agent_cli.py`).
+    cli: str = ""
 
     def key(self) -> str | None:
         value = os.environ.get(self.key_env, "").strip()
@@ -119,6 +121,17 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
                  base_url="https://integrate.api.nvidia.com/v1", opencode_id="nvidia"),
     ProviderSpec("ollama", "Ollama (local)", "OLLAMA_API_KEY", "https://ollama.com",
                  base_url="http://localhost:11434/v1", local=True, note="models on your machine"),
+    ProviderSpec(
+        "claude-code",
+        "Claude Code (your login)",
+        "CONTEXER_CLAUDE_CODE_API_KEY",  # never read: the CLI has its own login
+        "",
+        default_model="default",
+        native_agent="claude-code",
+        local=True,
+        cli="claude",
+        note="no API key: Contexer's own calls go through your `claude` CLI",
+    ),
     ProviderSpec(
         "custom",
         "Any OpenAI-compatible API",

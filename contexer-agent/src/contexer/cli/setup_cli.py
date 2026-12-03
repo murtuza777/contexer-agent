@@ -58,7 +58,7 @@ def setup(
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
     url = base_url or spec.endpoint()
-    if not url:
+    if not url and not spec.cli:
         if yes:
             raise typer.BadParameter(f"the {spec.id} provider needs --base-url")
         if spec.id == "azure":
@@ -68,7 +68,15 @@ def setup(
     url = normalize_endpoint(url)  # Azure: the resource alone, or the URL of one API, becomes .../openai/v1
 
     api_key, pasted = _choose_key(console, spec, key, yes)
-    if api_key or not spec.local:
+    if spec.cli:
+        # No key and no endpoint: the coding agent's own CLI answers, on the login it already has.
+        try:
+            check_key(spec, None, url)
+        except DiscoveryError as exc:
+            console.print(f"[red]✗[/] {escape(str(exc))}")
+            raise typer.Exit(code=1) from exc
+        console.print(f"[green]✓[/] `{spec.cli}` is installed. Contexer will call it with its tools off; it uses the login it already has.")
+    elif api_key or not spec.local:
         with console.status(f"[dim]Checking the key with {spec.label}...[/]"):
             try:
                 check_key(spec, api_key, url)
@@ -255,6 +263,9 @@ def _choose_provider(console: Console, provider: str | None, yes: bool) -> Provi
     if yes:
         return default
     _show_providers(console)
+    for spec in PROVIDERS:
+        if spec.cli and shutil.which(spec.cli):
+            console.print(f"[dim]No API key? `{spec.id}` runs Contexer on your {escape(spec.label.split(' (')[0])} login: one model for checking and for coding.[/]")
     answer = typer.prompt("Provider (number or id)", default=default.id).strip()
     if answer.isdigit() and 1 <= int(answer) <= len(PROVIDERS):
         return PROVIDERS[int(answer) - 1]
@@ -299,6 +310,9 @@ def _choose_model(
     elif azure:
         console.print("[yellow]![/] Azure listed no deployments for this resource. Deploy a model at https://ai.azure.com first.")
         console.print("[dim]If you have one, type the name you gave the deployment (not the name of the model it serves).[/]")
+    elif spec.cli:
+        _model_table(console, f"{spec.label} models", suggestions, spec.default_model, None)
+        console.print(f"[dim]`{spec.default_model}` is the model your `{spec.cli}` is set to. A full model id works too.[/]")
     elif suggestions:
         _model_table(console, f"Some {spec.label} models", suggestions, spec.default_model, None)
         console.print(f"[dim]Any id from `contexer models --provider {spec.id}` works.[/]")
@@ -331,6 +345,8 @@ def _choose_agent(
             name = answer.strip()
     if name and name not in AGENT_BINARIES:
         raise typer.BadParameter(f"unknown agent '{name}' (choose {', '.join(AGENT_BINARIES)})")
+    if spec.cli and name == spec.native_agent and not agent_model and model != spec.default_model:
+        agent_model = model  # one model for both; the default is whatever the agent itself is set to
     if name == "opencode" and not agent_model:
         agent_model = spec.opencode_model(model)
         if agent_model is None:
@@ -420,6 +436,10 @@ def build_provider(spec: ProviderSpec, model: str, api_key: str | None, base_url
     """A provider for ``spec`` using exactly this key, model and endpoint (not whatever the environment says)."""
     from contexer.llm.openrouter import OpenAICompatibleProvider, OpenAIProvider, OpenRouterProvider
 
+    if spec.cli:
+        from contexer.llm.agent_cli import ClaudeCodeProvider
+
+        return ClaudeCodeProvider(model=model)
     if spec.id == "openrouter":
         return OpenRouterProvider(api_key=api_key, model=model, base_url=base_url)
     if spec.id == "anthropic":

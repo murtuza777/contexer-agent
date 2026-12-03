@@ -71,6 +71,10 @@ def list_models(
     Azure will not name them: its ``/models`` is every model Azure sells, image and speech models first,
     and a request needs the name of a deployment.
     """
+    if spec.cli:
+        from contexer.llm import agent_cli
+
+        return [ModelInfo(id=name) for name in agent_cli.MODELS]  # the CLI's own names; it has no list to ask for
     root = (base_url or spec.endpoint()).rstrip("/")
     if not root:
         raise DiscoveryError(f"{spec.label} needs a base URL")
@@ -114,6 +118,12 @@ def check_key(
     transport: httpx.BaseTransport | None = None,
 ) -> None:
     """Raise :class:`DiscoveryError` unless the provider accepts ``api_key`` (local servers need none)."""
+    if spec.cli:
+        from contexer.llm import agent_cli
+
+        if not agent_cli.installed():
+            raise DiscoveryError(agent_cli.INSTALL_HINT)
+        return  # whether it is signed in shows at the first real call
     if spec.id == "openrouter":
         # OpenRouter's model list is public, so it cannot tell a good key from a bad one.
         _get(f"{(base_url or spec.base_url).rstrip('/')}/key", spec, api_key, transport)
