@@ -29,7 +29,7 @@ Not listed: what was fixed on 2026-11-24 ([audit.md](audit.md) §4).
 | G | AGT-1, AGT-2, AGT-3, AGT-4 |
 | H | REL-9, REL-10, REL-11, DOC-2, CLN-1 |
 | I | COST-5, COST-6, COST-7, COST-8, CTX-6, MOD-6, MOD-7, MOD-8, EVAL-4, EVAL-5, REL-12 ([cost.md](cost.md)) |
-| J | AGT-5, AGT-6, SEC-11, REL-13, REL-14, REL-15, REL-16, REL-17, DX-6, DX-7; open: AGT-7, CLN-2 ([field test](field-test-2026-12-02.md)) |
+| J | AGT-5, AGT-6, AGT-7, SEC-11, REL-13, REL-14, REL-15, REL-16, REL-17, DX-6, DX-7; open: CLN-2 ([field test](field-test-2026-12-02.md)) |
 
 Critical path: SEC-1 → SEC-2 → SEC-4 → REL-1 → REL-3 → REL-5 → INT-1 →
 INT-2 → DX-1 → DX-3 → DOC-1 → REL-11. BRIEF-1 runs beside INT-1.
@@ -1758,14 +1758,60 @@ with the code, not from the audit.
   one command, with no parameters.
 
 ### Open after the field test of 2026-12-02 (not built)
-- **AGT-7 A review note that is right can start a repair.** A model's note
-  is never `backed`, so it never starts a repair. In run 2 the reviewer on
-  DeepSeek named two real faults, one of them a test name the goal listed.
-  Needs a way for code to back a note (a failing test the reviewer writes,
-  or a goal sentence the note quotes) before any note may cost a turn.
 - **CLN-2 One way to draft checks.** `contexer run` drafts with the Intent
   agent; `contexer contract draft` drafts another way and gave different
   checks for the same goal.
+
+### AGT-7 A review note that a test proves can start a repair
+- **Type.** Agents, review. **Priority.** P1. **Effort.** L.
+- **Problem.** A model's note was never `backed`, so it never started a
+  repair. In the field test the reviewer on DeepSeek named real faults in
+  three runs and nothing happened.
+- **Built 2026-12-03.** Three steps after the Reviewer, in
+  `crew/reviewer.py` and `crew/proofs.py`:
+  1. `ask_for_tests` (the Prover, `prompts/prover.md`): one call that is
+     given the notes above low (8 at most), the goal, the checks and the
+     start of one of the project's test files, and hands in a test and a
+     quoted sentence for the notes it can.
+  2. `prove_notes`: code refuses a test whose sentence is not in the goal
+     or a check word for word, whose path is not a new test file inside
+     the project, that asserts nothing, or that reaches for files, the
+     environment or the network. It runs the rest with
+     `npm run test -- <file>` (3 at most, 300 s each) and removes the
+     file. Only a run that failed on an assertion counts.
+  3. `referee_tests` (the Referee, `prompts/referee.md`): one call with no
+     tools that sees the goal, the sentence, the test and its output, not
+     the note. It can only set a test aside; no answer sets it aside.
+  A note left standing is `backed` and asks for the one review repair.
+  The next review runs the same text again (`settle_proofs`): passes now,
+  the test is kept and listed as a low note that says a model wrote it;
+  otherwise it is dropped and the note stays open. `[review]
+  prove_notes = false` turns it off. Tests: `tests/test_review_proofs.py`
+  (42; the Referee's were written with its code, after the live run that
+  showed the need, not before).
+- **Tried live** (HealthCare.Ai, OpenCode and Contexer's agents on
+  DeepSeek V4.1 Flash). (a) With the test asked for in the Reviewer's own
+  prompt: no test in two runs of 12 steps, one in a run of 20. So the
+  Prover is its own call. (b) The Prover on run 2's notes: 3 steps,
+  17,256 tokens, two tests; one failed on an assertion, one passed. On
+  the notes of another review: 8 steps, 65,135 tokens, no test. (c) A
+  whole run before the Referee existed: two notes, two tests; one did
+  not finish in 120 s (the laptop had 0.5 GB free; the limit is 300 s
+  now), one failed and started a repair. That test was wrong: it
+  expected no sign for an eGFR value in the unit eGFR is printed in,
+  quoting a sentence about the units of HbA1c and LDL. The repair broke a
+  check, was undone, and attempt 1 stood: 47m 20s, about 22 of them on
+  the wrong test. (d) The Referee on that test: set aside 3 of 3, about
+  2,300 tokens a call. On four tests written to try it (one wrong, two
+  the goal requires, one arguable): the same four verdicts in 4 of 4
+  calls.
+- **Open.** No real run has yet shown a right test go through a repair and
+  be kept: that path is proven by scripted tests only. The Referee is a
+  model judging a model's test; it was right on every case tried, and
+  the cases are few and from one app. What the goal does not say stays
+  advice, however right the note. npm projects only; a runner that does
+  not take a file as its argument runs its whole suite. The Prover and
+  the Referee use the Reviewer's model and are counted with it.
 
 ### REL-16 A step acts on the element with exactly that name
 - **Type.** Reliability, checks. **Priority.** P1. **Effort.** S.

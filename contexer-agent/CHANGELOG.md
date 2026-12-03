@@ -6,6 +6,22 @@ Milestone I, spending less on models: [the plan](docs/production/cost.md).
 
 ### Added
 
+- **A review note that a test proves can start a repair.** A model's note was advice and nothing was
+  done with it, even when it was right. Now, after the Reviewer, a second call (the Prover) is asked
+  for a unit test for each note above low, with the sentence of the goal the test is about. Code finds
+  that sentence in the goal or in an approved check, writes the test to a new file, runs it with the
+  project's own `test` script and takes it out again. A test that fails on an assertion is read once
+  more by a third call (the Referee), which sees the goal and the test and not the note, and can only
+  set the test aside. A note whose test failed and was not set aside asks for the one repair a review
+  may ask for. After the repair the same text is run again: a test that passes now is kept in the
+  project and named in the pull request as a model's; one that still fails is dropped and its note
+  stays open. A repair that breaks a check is undone as before. `[review] prove_notes = false` turns
+  it off. Tried on a real app with OpenCode and DeepSeek V4.1 Flash, and corrected twice by what that
+  showed: asked in its own prompt, the Reviewer wrote no test in two runs, so the test is asked for
+  in a call of its own; and the first test that started a repair was wrong (it took a rule the goal
+  states for two lab tests and applied it to a third), so the Referee was added, and set that test
+  aside 3 times of 3. Not yet seen on a real app: a right test going through a repair and being kept
+  (`AGT-7`, [field test](docs/production/field-test-2026-12-02.md)).
 - **OpenCode is held to the approved checks, from inside OpenCode.** `contexer init --agent opencode`
   registers the MCP server in `opencode.json` and installs a small plugin
   (`.opencode/plugins/contexer.js`). When a session goes idle the plugin replays the approved checks; if
