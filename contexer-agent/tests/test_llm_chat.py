@@ -14,6 +14,7 @@ from langchain_openai import ChatOpenAI
 
 from contexer.cli.doctor_cli import _tool_calling_finding
 from contexer.config.settings import DEFAULT_OPENROUTER_MODEL, ContexerConfig
+from contexer.llm.agent_cli import ClaudeCodeChatModel
 from contexer.llm.base import LLMAuthenticationError, LLMError
 from contexer.llm.catalog import PROVIDERS, provider_spec
 from contexer.llm.chat import (
@@ -70,7 +71,10 @@ def test_a_model_is_built_for_every_catalog_provider_without_a_network_call(
     model = chat_model(provider, "some-model", config=_config(monkeypatch, **_custom(provider)))
 
     spec = provider_spec(provider)
-    if spec.protocol == "anthropic":
+    if spec.cli:  # no key and no address: the person's own CLI answers (MOD-9)
+        assert isinstance(model, ClaudeCodeChatModel)
+        assert model.model_name == "some-model"
+    elif spec.protocol == "anthropic":
         assert isinstance(model, ChatAnthropic)
         assert model.model == "some-model"
         assert model.anthropic_api_key.get_secret_value() == "key-for-anthropic"
@@ -98,7 +102,7 @@ def test_the_model_and_endpoint_match_what_the_drafting_factory_picks(
             continue
         choice = resolve_model(provider, explicit, config)
         assert choice.model == drafting.model
-        if provider != "anthropic":
+        if provider != "anthropic" and not provider_spec(provider).cli:
             assert choice.base_url == drafting._base_url  # type: ignore[attr-defined]
 
 
