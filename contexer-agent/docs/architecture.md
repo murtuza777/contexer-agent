@@ -1086,7 +1086,7 @@ default_model, opencode_id, native_agent, local, note)`:
 | `openrouter` | `OPENROUTER_API_KEY` | openrouter.ai/api/v1 | `nvidia/nemotron-3-ultra-550b-a55b:free` | — |
 | `anthropic` | `ANTHROPIC_API_KEY` | api.anthropic.com/v1 (Anthropic protocol) | `claude-opus-5-5` | Claude Code |
 | `openai` | `OPENAI_API_KEY` | api.openai.com/v1 | `gpt-5` | Codex |
-| `azure` | `AZURE_OPENAI_API_KEY` | your own, from `AZURE_OPENAI_ENDPOINT` (Azure AI Foundry; the model is your deployment name) | — | — |
+| `azure` | `AZURE_OPENAI_API_KEY` | your own, from `AZURE_OPENAI_ENDPOINT` (Azure AI Foundry; the model is your deployment name; OpenCode is told the deployment when Contexer starts it) | — | — |
 | `google` | `GEMINI_API_KEY` | generativelanguage.googleapis.com/v1beta/openai | — | — |
 | `groq` | `GROQ_API_KEY` | api.groq.com/openai/v1 | — | — |
 | `deepseek` | `DEEPSEEK_API_KEY` | api.deepseek.com | — | — |

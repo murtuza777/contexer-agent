@@ -15,6 +15,11 @@ Milestone I, spending less on models: [the plan](docs/production/cost.md).
   set: setup proved an answer and a tool call, `contexer contract draft` drafted five checks, and an
   agent ran a tool and handed in its answer. A call takes a few seconds longer than over an API, and a
   dollar limit needs prices in `[agents]` (`MOD-9`).
+- **One Azure key for checking and for coding.** With OpenCode as the coding agent and an Azure
+  deployment as its model (`azure/<deployment>`), Contexer describes the deployment to the OpenCode
+  server it starts: no OpenCode config file to write. `contexer setup --provider azure` now offers
+  OpenCode on the deployment it just proved. The key is passed by name, not copied. Tried live on
+  OpenCode 1.4.3 with a DeepSeek deployment (`DX-9`).
 - **OpenCode is held to the approved checks, from inside OpenCode.** `contexer init --agent opencode`
   registers the MCP server in `opencode.json` and installs a small plugin
   (`.opencode/plugins/contexer.js`). When a session goes idle the plugin replays the approved checks; if

@@ -93,7 +93,9 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         "AZURE_OPENAI_API_KEY",
         "https://ai.azure.com",
         base_url_env="AZURE_OPENAI_ENDPOINT",
-        note="your own deployment: set AZURE_OPENAI_ENDPOINT, and use the deployment name as the model",
+        # Contexer describes the deployment to OpenCode when it starts it (`agents/opencode_agent.py`).
+        opencode_id="azure",
+        note="your own deployment: the model is the deployment's name",
     ),
     ProviderSpec(
         "google",

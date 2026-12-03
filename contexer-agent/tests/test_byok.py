@@ -250,6 +250,9 @@ def test_setup_for_azure_asks_for_the_resource_and_a_deployment(offline_provider
     assert listed == [f"{AZURE_RESOURCE}/openai/v1"]
     settings = load_user_settings()
     assert (settings.model, settings.base_url) == ("gpt-5.4", f"{AZURE_RESOURCE}/openai/v1")
+    # One key, one model: OpenCode is offered on the deployment that was just proved (DX-9).
+    assert (settings.agent, settings.agent_model) == ("opencode", "azure/gpt-5.4")
+    assert "OpenCode has no" not in shown
 
 
 def test_setup_for_azure_with_no_deployment_says_so_and_takes_a_name(offline_provider: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:

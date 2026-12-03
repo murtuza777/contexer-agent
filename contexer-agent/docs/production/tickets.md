@@ -30,7 +30,7 @@ Not listed: what was fixed on 2026-11-24 ([audit.md](audit.md) §4).
 | H | REL-9, REL-10, REL-11, DOC-2, CLN-1 |
 | I | COST-5, COST-6, COST-7, COST-8, CTX-6, MOD-6, MOD-7, MOD-8, EVAL-4, EVAL-5, REL-12 ([cost.md](cost.md)) |
 | J | AGT-5, AGT-6, SEC-11, REL-13, REL-14, REL-15, DX-6, DX-7; open: AGT-7, CLN-2, REL-16, REL-17 ([field test](field-test-2026-12-02.md)) |
-| K | DX-8, MOD-9; open: MOD-10, DX-9 (first setup as a new user, 2026-12-03) |
+| K | DX-8, MOD-9, DX-9; open: MOD-10 (first setup as a new user, 2026-12-03) |
 
 Critical path: SEC-1 → SEC-2 → SEC-4 → REL-1 → REL-3 → REL-5 → INT-1 →
 INT-2 → DX-1 → DX-3 → DOC-1 → REL-11. BRIEF-1 runs beside INT-1.
@@ -1855,5 +1855,18 @@ asking why there are two or three models to choose.
   give OpenCode the deployment it proved and suggests another agent. It
   works with a hand-written OpenCode config (the `azure` provider,
   `baseURL` the endpoint without `/v1`), tried live on 2026-11-18.
-- **Do.** Contexer adds that provider to the OpenCode configuration it
-  already injects for a run, and setup offers OpenCode on the deployment.
+- **Built 2026-12-03.** `agents/opencode_agent.py: _azure_provider`: when
+  the model is `azure/<deployment>`, the `azure` provider is added to the
+  configuration Contexer injects for its OpenCode server: the address
+  Contexer itself calls without `/v1`, the key by reference to
+  `AZURE_OPENAI_API_KEY` (never copied), the deployment as its model. A
+  provider the person configured themselves is left alone. The catalogue
+  gives Azure the OpenCode id `azure`, so setup offers OpenCode on the
+  deployment it proved. Tests in `tests/test_opencode_adapter.py` and
+  `tests/test_byok.py`.
+- **Tried live.** One OpenCode 1.4.3 turn on the `DeepSeek-V4.1-Flash-1017`
+  deployment with no OpenCode config file and none of its variables set:
+  completed in 42 s, the file edited as asked.
+- **Not done.** A whole `contexer run` from a fresh `contexer setup
+  --provider azure` has not been run. The `custom` provider pointed at an
+  Azure address still gets no OpenCode model from setup.

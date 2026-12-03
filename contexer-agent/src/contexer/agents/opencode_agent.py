@@ -15,6 +15,7 @@ import shutil
 import socket
 import time
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -148,7 +149,7 @@ class OpenCodeAgent(CodingAgentAdapter):
             if exe is None:
                 raise RuntimeError("the opencode CLI is not installed")
             port = self.base_url.rsplit(":", 1)[-1]
-            self._server = spawn_tree([exe, "serve", "--port", port], workdir, opencode_env())
+            self._server = spawn_tree([exe, "serve", "--port", port], workdir, opencode_env(self.model))
             deadline = time.monotonic() + 60
             while not _healthy(self.base_url):
                 if self._server.poll() is not None or time.monotonic() > deadline:
@@ -198,9 +199,10 @@ def _with_denials(current: object, denied: tuple[str, ...], default: str | None 
     return rules
 
 
-def opencode_env() -> dict[str, str]:
+def opencode_env(model: str | None = None) -> dict[str, str]:
     """The environment for `opencode serve`: the agent environment, plus rules that deny edits under .contexer/
-    and reading the project's secret files."""
+    and reading the project's secret files. ``model`` is the ``provider/model`` the turns will ask for: an
+    Azure deployment is described to OpenCode here (:func:`_azure_provider`)."""
     env = agent_env()
     raw = env.get("OPENCODE_CONFIG_CONTENT", "").strip()
     try:
@@ -220,9 +222,37 @@ def opencode_env() -> dict[str, str]:
     # server and never came back, so a one-line change took the whole turn. The work is proven in a
     # browser; the editor's diagnostics are not needed for that.
     config.setdefault("lsp", False)
+    azure = _azure_provider(model, env)
+    providers = config.get("provider")
+    providers = dict(providers) if isinstance(providers, dict) else {}
+    if azure and "azure" not in providers:  # a person who configured it themselves keeps what they wrote
+        config["provider"] = {**providers, "azure": azure}
     env.setdefault("OPENCODE_DISABLE_LSP_DOWNLOAD", "true")
     env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
     return env
+
+
+def _azure_provider(model: str | None, env: dict[str, str]) -> dict[str, Any] | None:
+    """OpenCode's `azure` provider for the deployment in ``model`` (``azure/<deployment>``), or None.
+
+    OpenCode knows the provider and not the resource: it needs the address and, for a deployment whose
+    name is not a model it lists, the name. The address is the one Contexer itself calls, without `/v1`
+    (tried on OpenCode 1.4.3). The key is named, not copied: OpenCode reads `AZURE_OPENAI_API_KEY` from
+    its own environment.
+    """
+    from contexer.llm.catalog import normalize_endpoint
+
+    provider, _, deployment = (model or "").partition("/")
+    if provider != "azure" or not deployment or not env.get("AZURE_OPENAI_API_KEY", "").strip():
+        return None
+    saved = env.get("CONTEXER_LLM_BASE_URL", "") if env.get("CONTEXER_LLM_PROVIDER", "").lower() == "azure" else ""
+    endpoint = normalize_endpoint(saved.strip() or env.get("AZURE_OPENAI_ENDPOINT", "").strip())
+    if not endpoint.lower().endswith("/openai/v1"):
+        return None
+    return {
+        "options": {"baseURL": endpoint[: -len("/v1")], "apiKey": "{env:AZURE_OPENAI_API_KEY}"},
+        "models": {deployment: {}},
+    }
 
 
 _TARGET_KEYS = ("filePath", "path", "command", "pattern", "url")
