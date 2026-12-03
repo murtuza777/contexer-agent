@@ -30,7 +30,7 @@ Not listed: what was fixed on 2026-11-24 ([audit.md](audit.md) §4).
 | H | REL-9, REL-10, REL-11, DOC-2, CLN-1 |
 | I | COST-5, COST-6, COST-7, COST-8, CTX-6, MOD-6, MOD-7, MOD-8, EVAL-4, EVAL-5, REL-12 ([cost.md](cost.md)) |
 | J | AGT-5, AGT-6, SEC-11, REL-13, REL-14, REL-15, REL-16, REL-17, DX-6, DX-7; open: AGT-7, CLN-2 ([field test](field-test-2026-12-02.md)) |
-| K | DX-8, MOD-9, DX-9; open: MOD-10 (first setup as a new user, 2026-12-03) |
+| K | DX-8, MOD-9, DX-9, DX-10; open: MOD-10 (first setup as a new user, 2026-12-03) |
 
 Critical path: SEC-1 → SEC-2 → SEC-4 → REL-1 → REL-3 → REL-5 → INT-1 →
 INT-2 → DX-1 → DX-3 → DOC-1 → REL-11. BRIEF-1 runs beside INT-1.
@@ -1890,3 +1890,21 @@ asking why there are two or three models to choose.
 - **Not done.** A whole `contexer run` from a fresh `contexer setup
   --provider azure` has not been run. The `custom` provider pointed at an
   Azure address still gets no OpenCode model from setup.
+
+### DX-10 Setup asks again when the provider cannot be reached
+- **Type.** Developer experience. **Priority.** P2. **Effort.** S.
+- **Problem.** Seen while trying the merged build of DX-8: `contexer setup
+  --provider azure` ended with exit code 1 at the key step, "Server
+  disconnected without sending a response". The same input worked a few
+  seconds later, after the provider, the address and the key were given
+  again.
+- **Built 2026-12-03.** `llm/discovery.py: ProviderUnreachable`, a
+  `DiscoveryError` for a request that got no answer at all.
+  `cli/setup_cli.py: _check_key` tries the key check once more by itself
+  after 1.5 s, then asks "Try again?"; with `--yes` it exits with code 1
+  after the second try. A refused key is not retried. Listing Azure
+  deployments lets a dropped connection through instead of answering
+  "no deployments". Seven tests in `tests/test_byok.py`, written first.
+- **Not done.** A model that does not answer because the connection
+  dropped is still one more question (DX-8), not a silent retry. HTTP
+  5xx answers at the key step are not retried.

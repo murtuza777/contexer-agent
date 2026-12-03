@@ -116,6 +116,11 @@ Found in a field test on a real app with an open model:
   a model is still saved only after it answered.
 - The model question in `contexer setup` says what the model is for: Contexer's own work (drafting the
   checks, the tester and the reviewer). The coding agent is the question after it.
+- **`contexer setup` asks again when the provider cannot be reached.** One dropped connection at the
+  key step ended setup, and the provider, the address and the key had to be typed again. Setup now
+  tries once more by itself, and then asks "Try again?". With `--yes` it still exits with code 1. A
+  key the provider refuses is refused at once, as before. On Azure a dropped connection is no longer
+  reported as a resource with no deployments (`DX-10`).
 - **A step acts on the element with exactly the name the check gives.** A click on the button named
   "Upload" pressed "Cancel upload", which came first on the page, because a name is matched as a part
   of a name. An element whose name or text is exactly what the check says is now taken before one that
