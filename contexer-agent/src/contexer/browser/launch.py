@@ -198,9 +198,9 @@ def _wake_waiting_calls(*owners: Any, cause: str) -> None:
 
 def _end_driver(*owners: Any) -> None:
     """End the process tree of Playwright's driver, which holds Chromium."""
-    proc = getattr(getattr(_connection(*owners), "_transport", None), "_proc", None)
+    proc: Any = getattr(getattr(_connection(*owners), "_transport", None), "_proc", None)
     pid = getattr(proc, "pid", None)
-    if pid is None or getattr(proc, "returncode", None) is not None:
+    if proc is None or pid is None or getattr(proc, "returncode", None) is not None:
         return
     try:
         if sys.platform == "win32":
