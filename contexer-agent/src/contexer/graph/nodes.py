@@ -27,7 +27,7 @@ from langgraph.types import interrupt
 from contexer.agents.base import AgentTurn
 from contexer.appserver import AppStartError, open_app
 from contexer.appserver.reset import starting_data
-from contexer.config.project import ProjectConfigError, dependency_lookup, load_project_config
+from contexer.config.project import ProjectConfigError, dependency_lookup, load_project_config, prove_notes
 from contexer.contract import Contract
 from contexer.contract.models import unchecked_line
 from contexer.controller.models import Attempt
@@ -54,7 +54,17 @@ from contexer.crew.intent import DEFAULT_MAX_STEPS as DEFAULT_INTENT_STEPS
 from contexer.crew.intent import run_intent
 from contexer.crew.planner import DEFAULT_MAX_STEPS as DEFAULT_PLANNER_STEPS
 from contexer.crew.planner import plan_task, task_brief_section
-from contexer.crew.reviewer import DEFAULT_REVIEW_STEPS, command_caveats, review, review_repair_prompt
+from contexer.crew.proofs import PROOF_TIMEOUT
+from contexer.crew.proofs import write as write_proof
+from contexer.crew.reviewer import (
+    DEFAULT_REVIEW_STEPS,
+    ReviewNote,
+    command_caveats,
+    proven_notes,
+    review,
+    review_repair_prompt,
+    settle_proofs,
+)
 from contexer.crew.triage import DEFAULT_MAX_STEPS as DEFAULT_TRIAGE_STEPS
 from contexer.crew.triage import MOVE_LABELS, AttemptView, Situation, TriageDecision, legal_moves, triage
 from contexer.crew.untrusted import quoted_goal
@@ -234,6 +244,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             review_passed=None,
             accepted=None,
             review_repairs=0,
+            review_proofs=[],
         )
         return updates
 
@@ -593,6 +604,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             # Where the work was said to be: the files named here are the ones the change was expected to touch.
             plan="\n".join([state.get("brief", ""), *(" ".join(lead.values()) for lead in state.get("leads", {}).values())]),
             dependency_lookup=dependency_lookup(ctx.project),
+            prove=prove_notes(ctx.project),
             command_timeout=ctx.settings.command_timeout,
             run_dir=ctx.run.path,
             budget=ctx.budget,
@@ -602,6 +614,29 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         # A project command may write files (a formatter, a snapshot test). What passed is the snapshot.
         if ctx.shadow.changed_paths(passed, ctx.shadow.snapshot()):
             ctx.shadow.restore(passed)
+        # The repair this review follows was asked for on a test a model wrote. The same test is run again:
+        # kept in the project when it passes now, dropped when it does not (crew/reviewer.py: settle_proofs).
+        earlier = [ReviewNote.model_validate(note) for note in state.get("review_proofs", [])]
+        if earlier:
+            updates["review_proofs"] = []
+            settled, kept = settle_proofs(earlier, ctx.project, min(ctx.settings.command_timeout, PROOF_TIMEOUT))
+            ctx.shadow.restore(passed)  # what a test run wrote, and every test that is not kept
+            for note in settled:
+                if note.proof is not None and note.proof.status == "kept":
+                    write_proof(ctx.project, note.proof)
+            if kept:
+                # A test file is added to what passed. The checks were proven without it, and it is no part
+                # of the app; it is in the hand-over, named as a model's.
+                passed = ctx.shadow.snapshot(f"{ctx.run.run_id}/{n}", f"attempt {n}")
+                attempts = _attempts(state)
+                attempts[-1].snapshot = passed
+                attempts[-1].changed_files = sorted({*attempts[-1].changed_files, *kept})
+                updates.update(snapshots={**snapshots, str(n): passed}, current=passed, attempts=_dump(attempts))
+                ctx.event("strategy", f"Kept {len(kept)} test(s) a model wrote for the review's notes: failing before the repair, passing after it ({', '.join(kept)}).")
+            open_still = [note for note in settled if note.proof is not None and note.proof.status != "kept"]
+            if open_still:
+                ctx.event("strategy", f"{len(open_still)} test(s) a model wrote for the review's notes still fail after the repair; the note(s) stay open and the test(s) are dropped.")
+            found.notes = [*found.notes, *settled]
         if found.status != "scan_only":
             updates["agents"] = _used(state, "reviewer", found, _cost(ctx, found))
             if found.status != "ok":
@@ -638,6 +673,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 reason="",
                 review_repairs=state.get("review_repairs", 0) + 1,
                 review_passed=n,
+                review_proofs=[note.model_dump(mode="json") for note in proven_notes(found.notes)],
                 prompt=review_repair_prompt(found.notes),
                 fresh=not state.get("session_id"),
             )

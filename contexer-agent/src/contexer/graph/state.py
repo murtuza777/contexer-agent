@@ -97,6 +97,8 @@ class LoopState(_Always, total=False):
     review_commands: list[dict[str, Any]]
     # How many repairs a review has asked for (at most one), and the passing attempt it asked on.
     review_repairs: int
+    # The notes that repair was asked for which stand on a test a model wrote: settled by the review after it.
+    review_proofs: list[dict[str, Any]]
     review_passed: int | None
     # The attempt whose pass stands when a later one was undone.
     accepted: int | None

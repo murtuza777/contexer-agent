@@ -152,6 +152,8 @@ class ReviewRow(BaseModel):
     explanation: str = ""
     source: str = "reviewer"
     backed: bool = False
+    # Who stands behind it, in words (crew/reviewer.py: found_by). '' in a run.json older than this field.
+    found_by: str = ""
 
 
 class CommandRow(BaseModel):
