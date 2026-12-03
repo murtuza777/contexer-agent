@@ -127,7 +127,8 @@ def offline_provider(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def try_model(llm: Any) -> tuple[bool, str, float]:
         state["tried"].append((llm.name, llm.model))
-        return (True, "answered by llama-x", 0.4) if state["answers"] else (False, "model not found", 0.2)
+        answers = state["answers"] and llm.model not in state.get("refuses", ())
+        return (True, f"answered by {llm.model}", 0.4) if answers else (False, "model not found", 0.2)
 
     monkeypatch.setattr(setup_cli, "try_model", try_model)
     monkeypatch.setattr(setup_cli.shutil, "which", lambda name: f"/bin/{name}" if name == "opencode" else None)
@@ -152,12 +153,26 @@ def test_setup_saves_the_key_outside_the_project_and_the_models_it_proved(offlin
     assert "groq · llama-x" in shown.output and "gsk_live_secret_987654" not in shown.output
 
 
-def test_setup_saves_nothing_when_the_model_does_not_answer(offline_provider: dict[str, Any]) -> None:
+def test_setup_saves_no_model_that_does_not_answer_and_keeps_the_key_the_provider_accepted(offline_provider: dict[str, Any]) -> None:
     offline_provider["answers"] = False
     result = CliRunner().invoke(app, ["setup", "--provider", "groq", "--key", "gsk_x", "--model", "llama-z", "--yes"])
+    shown = " ".join(result.output.split())
     assert result.exit_code == 1
-    assert "did not answer" in result.output and "Nothing was saved" in result.output
-    assert load_user_settings().provider is None and load_credentials() == {}
+    assert "did not answer" in shown and "No model was saved" in shown and "Your key is saved" in shown
+    assert load_user_settings().provider is None  # no choice that was not proven
+    assert load_credentials() == {"GROQ_API_KEY": "gsk_x"}  # the key is not typed again for the next try
+
+
+def test_setup_saves_no_key_the_provider_rejects(offline_provider: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.cli import setup_cli
+
+    def rejected(spec: Any, key: Any, url: Any) -> None:
+        raise DiscoveryError("Groq rejected the key (HTTP 401).")
+
+    monkeypatch.setattr(setup_cli, "check_key", rejected)
+    result = CliRunner().invoke(app, ["setup", "--provider", "groq", "--key", "gsk_bad", "--model", "llama-x", "--yes"])
+    assert result.exit_code == 1 and "rejected the key" in result.output
+    assert load_credentials() == {}
 
 
 def test_setup_asks_when_run_interactively(offline_provider: dict[str, Any]) -> None:
@@ -166,6 +181,102 @@ def test_setup_asks_when_run_interactively(offline_provider: dict[str, Any]) -> 
     assert result.exit_code == 0, result.output
     assert "llama-x" in result.output and "Paste your Groq API key" in result.output
     assert load_user_settings().model == "llama-x"
+
+
+def test_setup_asks_for_another_model_when_the_first_does_not_answer(offline_provider: dict[str, Any]) -> None:
+    """Asked interactively, a model that does not answer costs one more question, not the whole setup again."""
+    offline_provider["refuses"] = {"llama-y"}
+    # provider, key (hidden), a model that fails, a model that answers, agent
+    result = CliRunner().invoke(app, ["setup"], input="groq\ngsk_typed_key_000111\nllama-y\nllama-x\nopencode\n")
+    assert result.exit_code == 0, result.output
+    assert offline_provider["tried"] == [("groq", "llama-y"), ("groq", "llama-x")]
+    assert "llama-y did not answer" in result.output
+    assert result.output.count("Paste your Groq API key") == 1  # the key is not asked for twice
+    assert load_user_settings().model == "llama-x"
+
+
+AZURE_RESOURCE = "https://my-resource.services.ai.azure.com"
+DEPLOYMENTS = {
+    "data": [
+        {"id": "gpt-5.4", "model": "gpt-5.4-2026-03-05", "status": "succeeded", "created_at": 5},
+        {"id": "team-deepseek", "model": "DeepSeek-V4.1-Flash-1017", "status": "succeeded", "created_at": 9},
+    ]
+}
+AZURE_CATALOGUE = {"data": [{"id": "dall-e-3-3.0"}, {"id": "whisper-001"}, {"id": "gpt-5.4-2026-03-05"}]}
+
+
+def test_azure_lists_your_deployments_not_every_model_azure_sells() -> None:
+    """Azure's /models is its whole catalogue (image and speech models first); a request needs a deployment name."""
+    seen: list[httpx.Request] = []
+    routes = {"/openai/deployments": (200, DEPLOYMENTS), "/openai/v1/models": (200, AZURE_CATALOGUE)}
+    for typed in (AZURE_RESOURCE, f"{AZURE_RESOURCE}/openai/v1", f"{AZURE_RESOURCE}/openai/v1/responses"):
+        found = list_models(provider_spec("azure"), "az-key", typed, transport=_transport(routes, seen))
+        assert [(m.id, m.base) for m in found] == [("team-deepseek", "DeepSeek-V4.1-Flash-1017"), ("gpt-5.4", "gpt-5.4-2026-03-05")]
+    assert seen[0].url.path == "/openai/deployments" and seen[0].url.params["api-version"]
+    # The custom provider pointed at Azure is Azure here too.
+    assert [m.id for m in list_models(provider_spec("custom"), "az-key", AZURE_RESOURCE, transport=_transport(routes, seen))] == [
+        "team-deepseek", "gpt-5.4",
+    ]
+
+
+def test_azure_suggests_nothing_when_it_will_not_list_deployments_and_still_checks_the_key() -> None:
+    seen: list[httpx.Request] = []
+    unlisted = {"/openai/deployments": (404, {"error": "Resource not found"}), "/openai/v1/models": (200, AZURE_CATALOGUE)}
+    assert list_models(provider_spec("azure"), "az-key", AZURE_RESOURCE, transport=_transport(unlisted, seen)) == []
+    rejected = {"/openai/deployments": (401, {}), "/openai/v1/models": (401, {})}
+    with pytest.raises(DiscoveryError, match="rejected the key"):
+        check_key(provider_spec("azure"), "az-bad", AZURE_RESOURCE, transport=_transport(rejected, seen))
+
+
+def test_setup_for_azure_asks_for_the_resource_and_a_deployment(offline_provider: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.cli import setup_cli
+
+    for name in ("AZURE_OPENAI_API_KEY", "AZURE_OPENAI_ENDPOINT"):
+        monkeypatch.delenv(name, raising=False)
+    listed: list[str] = []
+
+    def deployments(spec: Any, key: Any, url: str) -> list[ModelInfo]:
+        listed.append(url)
+        return [ModelInfo(id="gpt-5.4", base="gpt-5.4-2026-03-05")]
+
+    monkeypatch.setattr(setup_cli, "list_models", deployments)
+    # the resource as the portal shows it, key (hidden), deployment (suggested), agent
+    result = CliRunner().invoke(app, ["setup", "--provider", "azure"], input=f"{AZURE_RESOURCE}\naz-key-000111\n\nopencode\n")
+    shown = " ".join(result.output.split())
+    assert result.exit_code == 0, result.output
+    assert "Azure endpoint" in shown and "OpenAI-compatible" not in shown
+    assert "deployments" in shown and "gpt-5.4-2026-03-05" in shown  # each deployment with the model it serves
+    assert "Deployment" in shown and "drafts the checks" in shown  # what is asked for, and what it will do
+    assert listed == [f"{AZURE_RESOURCE}/openai/v1"]
+    settings = load_user_settings()
+    assert (settings.model, settings.base_url) == ("gpt-5.4", f"{AZURE_RESOURCE}/openai/v1")
+
+
+def test_setup_for_azure_with_no_deployment_says_so_and_takes_a_name(offline_provider: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.cli import setup_cli
+
+    monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", AZURE_RESOURCE)  # the endpoint is not asked for when it is set
+    monkeypatch.delenv("AZURE_OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(setup_cli, "list_models", lambda spec, key, url: [])
+    result = CliRunner().invoke(app, ["setup", "--provider", "azure"], input="az-key-000111\nmy-deployment\nopencode\n")
+    shown = " ".join(result.output.split())
+    assert result.exit_code == 0, result.output
+    assert "Azure endpoint" not in shown and "the name you gave the deployment" in shown
+    assert load_user_settings().model == "my-deployment"
+
+
+def test_models_for_azure_reads_the_endpoint_from_its_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.cli import setup_cli
+
+    asked: list[str] = []
+    monkeypatch.delenv("CONTEXER_LLM_PROVIDER", raising=False)
+    monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", AZURE_RESOURCE)
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "az-key")
+    monkeypatch.setattr(setup_cli, "list_models", lambda spec, key, url: asked.append(url) or [ModelInfo(id="gpt-5.4", base="gpt-5.4-2026-03-05")])
+    result = CliRunner().invoke(app, ["models", "--provider", "azure"])
+    assert result.exit_code == 0, result.output
+    assert asked == [f"{AZURE_RESOURCE}/openai/v1"]
+    assert "gpt-5.4-2026-03-05" in result.output and "deployments" in result.output
 
 
 def test_run_uses_the_agent_from_setup_unless_the_project_or_a_flag_says_otherwise(monkeypatch: pytest.MonkeyPatch) -> None:

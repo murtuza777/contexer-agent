@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx
 
-from contexer.llm.catalog import ProviderSpec
+from contexer.llm.catalog import ProviderSpec, is_azure, normalize_endpoint
 
 ANTHROPIC_VERSION = "2023-06-01"
 
@@ -28,6 +28,8 @@ class ModelInfo:
     free: bool | None = None
     tools: bool | None = None
     created: int | None = None
+    # Azure only: the model a deployment serves. There ``id`` is the deployment's name, which is what a request names.
+    base: str | None = None
     # The provider's whole row. `llm/capabilities.py` reads the prices and the other parameters from it.
     raw: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
@@ -63,11 +65,43 @@ def list_models(
     base_url: str | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> list[ModelInfo]:
-    """The provider's models, newest first when it says when they were created."""
-    root = (base_url or spec.base_url).rstrip("/")
+    """The provider's models, newest first when it says when they were created.
+
+    On Azure these are the resource's deployments (:func:`_azure_deployments`), and the list is empty when
+    Azure will not name them: its ``/models`` is every model Azure sells, image and speech models first,
+    and a request needs the name of a deployment.
+    """
+    root = (base_url or spec.endpoint()).rstrip("/")
     if not root:
         raise DiscoveryError(f"{spec.label} needs a base URL")
-    payload = _get(f"{root}/models", spec, api_key, transport)
+    if is_azure(root):
+        root = normalize_endpoint(root)
+        try:
+            return _azure_deployments(root, spec, api_key, transport)
+        except DiscoveryError:
+            _get(f"{root}/models", spec, api_key, transport)  # still says whether the key is good
+            return []
+    return _newest_first(_get(f"{root}/models", spec, api_key, transport))
+
+
+# The newest API version that lists deployments with only the resource's key. Seen to answer on
+# services.ai.azure.com, openai.azure.com and cognitiveservices.azure.com on 2026-12-03; the versions after
+# it answer 404, and the other list of deployments is Azure's management API, which needs a login.
+AZURE_DEPLOYMENTS_API = "2023-03-15-preview"
+
+
+def _azure_deployments(
+    root: str, spec: ProviderSpec, api_key: str | None, transport: httpx.BaseTransport | None
+) -> list[ModelInfo]:
+    """The deployments of the Azure resource whose OpenAI-compatible root is ``root`` (``.../openai/v1``)."""
+    resource = root[: -len("/v1")]
+    models = _newest_first(_get(f"{resource}/deployments?api-version={AZURE_DEPLOYMENTS_API}", spec, api_key, transport))
+    for model in models:
+        model.base = str(model.raw.get("model") or "") or None
+    return models
+
+
+def _newest_first(payload: Any) -> list[ModelInfo]:
     rows = payload.get("data", payload.get("models", [])) if isinstance(payload, dict) else payload
     models = [_model_info(row) for row in rows or [] if isinstance(row, dict) and row.get("id")]
     return sorted(models, key=lambda m: -(m.created or 0))
@@ -144,7 +178,7 @@ def _model_info(row: dict) -> ModelInfo:
     elif str(row.get("id", "")).endswith(":free"):
         free = True
     params = row.get("supported_parameters")
-    created = row.get("created")
+    created = row.get("created", row.get("created_at"))
     return ModelInfo(
         id=str(row["id"]),
         context=row.get("context_length") or row.get("context_window") or row.get("max_context_length"),

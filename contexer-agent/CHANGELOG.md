@@ -92,6 +92,16 @@ Found in a field test on a real app with an open model:
 
 ### Fixed
 
+- **`contexer setup` on Azure offers your deployments.** It listed every model Azure sells and
+  suggested the first, an image model, which no resource can chat with. It now lists the resource's
+  deployments with the model each serves (also in `contexer models --provider azure`, which reads
+  `AZURE_OPENAI_ENDPOINT`), and asks for "Your Azure endpoint" in place of a gateway URL.
+- **A model that does not answer in `contexer setup` is asked for again.** Setup ended there, so the
+  provider and the key had to be entered again to try another model. With `--model` or `--yes` it
+  still exits with code 1. A key the provider accepted is saved at once, so it is not typed again;
+  a model is still saved only after it answered.
+- The model question in `contexer setup` says what the model is for: Contexer's own work (drafting the
+  checks, the tester and the reviewer). The coding agent is the question after it.
 - **A run no longer ends on a bare "Succeeded" when something did not finish.** A project command the
   review stopped at its time limit is now a high note, kept in `run.json` with its seconds and limit, and
   holds a pull request as a draft; it starts no repair turn. A coding turn stopped at its time limit is

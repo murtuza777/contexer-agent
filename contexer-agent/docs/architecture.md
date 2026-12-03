@@ -1643,7 +1643,9 @@ provider's own variable (`OPENROUTER_MODEL`, `OPENAI_MODEL`,
   those values.
 - `contexer setup` flow: provider → key (hidden input, or reuse an existing
   one) → `check_key` → model from the provider's list (OpenRouter suggests
-  free models with tools) → `try_model` → coding agent (the provider's native
+  free models with tools; Azure lists the resource's deployments, because
+  its `/models` is every model Azure sells) → `try_model`, and at the prompt
+  a model that does not answer is asked for again → coding agent (the provider's native
   agent if installed, else OpenCode) → save → check Chromium and offer to
   install it.
 
