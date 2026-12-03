@@ -231,9 +231,28 @@ be an ARIA role. Aliases: `selector`→`css`; `testid`, `testId`, `data-testid`
 text contains the name; the first visible match is used (at most 20 scanned).
 
 **Steps**: `click`, `fill`, `press`, `select`, `check`, `uncheck`, `hover`,
-`wait`, `goto`, `request`. Target required for click, fill, select, check,
-uncheck, hover; value required for fill, select, press, wait, goto, request.
-`wait` is whole milliseconds up to 10,000.
+`wait`, `goto`, `accept_dialog`, `dismiss_dialog`, `request`, `upload`.
+Target required for click, fill, select, check, uncheck, hover, upload; value
+required for fill, select, press, wait, goto, request, upload. `wait` is
+whole milliseconds up to 10,000.
+
+`upload` sets a file input to a file that is already in the project:
+`{"action": "upload", "target": {"label": "Choose a file"}, "value":
+"tests/fixtures/report.pdf"}`. The value is the file's path from the project
+root, with forward slashes. It is refused when the contract is read, before
+the check opens the page and again when the step runs if it is absolute, has
+a drive letter, a `..` part, a `${NAME}` or an address in it, resolves
+outside the project (links are followed), names a secret or local data (the
+snapshots' `DEFAULT_EXCLUDES`: `.env`, `*.db`, `node_modules/`, ...), is not
+a regular file, or is over 20 MB (`verification/uploads.py`); the check is
+then blocked and nothing is sent. The input may be hidden (`sr-only`,
+`display: none`): the target can be the input, its label (`<label>` around
+it or `for=`), or a button whose click opens the file chooser. A target that
+is none of these is blocked as "not a file input". The file is read once and
+those bytes are what the browser gets; the evidence names the path and the
+size, never the content. A replay knows the project folder through
+`VerificationSession`; a runner with none refuses the step, so the Tester
+and the Intent explorer, which act through their own runner, cannot upload.
 
 `request` asks the app one thing over HTTP: its value is a method (`GET`,
 `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`), a space and a path of the app

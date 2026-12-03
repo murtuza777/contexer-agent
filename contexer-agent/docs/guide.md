@@ -361,7 +361,7 @@ A check is data, not code. It has **steps** and **expectations**:
 ```
 
 The language is closed: a fixed list of actions (`goto`, `fill`, `click`,
-`check`, `select`, `press`, `request` and a few more) and expectation kinds
+`check`, `select`, `press`, `request`, `upload` and a few more) and expectation kinds
 (`visible`, `text`, `url`, `count`, `status`, `body`, `no_errors` and a few
 more). A model can write a check but cannot make it run arbitrary code.
 Targets are named the way a user sees them (role and name, label, text,
