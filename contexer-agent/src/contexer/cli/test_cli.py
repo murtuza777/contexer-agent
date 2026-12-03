@@ -538,6 +538,7 @@ class _Job:
             report = await replay_findings(
                 tested.findings,
                 self.app.url,
+                runner=CheckRunner(project_root=self.project),
                 storage_state=self.state,
                 before_each=self.reset,
                 artifacts_dir=self.run_dir.path / "replay",
@@ -625,7 +626,7 @@ class _Job:
         """Replay the confirmed checks of the last run. No model is involved."""
         saved = [c for c in checks if c.source == "confirmed"]
         with self.console.status(f"[dim]Replaying {len(saved)} saved check(s) in a fresh browser...[/dim]"):
-            results = await CheckRunner().run(
+            results = await CheckRunner(project_root=self.project).run(
                 self.app.url,
                 [(c.id, c.check) for c in saved],
                 artifacts_dir=self.run_dir.path / "replay",
@@ -671,7 +672,8 @@ class _Job:
         summary = context.format_summary()
         known = set(spec.assumptions)
         written = list(spec.behaviours)
-        start_data = starting_data(self.project, self.session.reset)
+        start_data = starting_data(self.project, self.session.reset, self.session.data)
+        data_names = list(self.session.data)
         with self.console.status("[dim]Reading the goal...[/dim]"):
             first = await run_intent(
                 spec.goal,
@@ -711,6 +713,7 @@ class _Job:
                     secrets=self.credentials,
                     max_steps=self._cap("intent"),
                     start_data=start_data,
+                    data_names=data_names,
                 )
             self._spent("intent", second)
             # Asked once: whatever the agent would ask now is left for `--correct`.

@@ -20,6 +20,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from contexer.verification.uploads import upload_value
+
 # Roles accepted by Playwright's ``get_by_role``.
 ARIA_ROLES = frozenset(
     {
@@ -116,14 +118,16 @@ class Locator(BaseModel):
 
 StepAction = Literal[
     "click", "fill", "press", "select", "check", "uncheck", "hover", "wait", "goto", "accept_dialog", "dismiss_dialog",
-    "request",
+    "request", "upload",
 ]  # fmt: skip
 # Steps that answer the browser dialog (confirm, alert, prompt) the NEXT step opens. They act on nothing themselves.
 DIALOG_ACTIONS = {"accept_dialog": "accept", "dismiss_dialog": "dismiss"}
 UNANSWERED_DIALOG = "dismissed: no step of the check answered it"
 
-_TARGET_REQUIRED = {"click", "fill", "select", "check", "uncheck", "hover"}
-_VALUE_REQUIRED = {"fill", "select", "press", "wait", "goto", "request"}
+_TARGET_REQUIRED = {"click", "fill", "select", "check", "uncheck", "hover", "upload"}
+_VALUE_REQUIRED = {"fill", "select", "press", "wait", "goto", "request", "upload"}
+# An `upload` step sets a file input (its target) to a file of the project: the value is that file's path
+# from the project root. What the path may be, and why, is in verification/uploads.py.
 # A `request` step asks the app one thing over HTTP, with the session the check has: "GET /api/notes".
 # A path of the app and nothing else: no host, so it cannot be sent anywhere but the app under test, and
 # no ${NAME}, so a secret is never put in an address.
@@ -164,6 +168,9 @@ class Step(BaseModel):
         if self.action == "request":
             assert self.value is not None
             self.value = " ".join(request_parts(self.value))
+        if self.action == "upload":
+            assert self.value is not None
+            self.value = upload_value(self.value)
         return self
 
     def describe(self) -> str:
@@ -180,6 +187,8 @@ class Step(BaseModel):
             return f"go to {self.value}"
         if self.action == "request":
             return f"request {self.value}"
+        if self.action == "upload":
+            return f"upload {self.value} to {target}"
         if self.action in DIALOG_ACTIONS:
             return f"{DIALOG_ACTIONS[self.action]} the dialog the next step opens"
         return f"{self.action} {target}"
@@ -329,6 +338,15 @@ class Expectation(BaseModel):
         return " and ".join(parts)
 
 
+_DATA_NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+DATA_NAME_RULE = "lower case letters, digits and dashes, at most 40 characters, such as no-reports"
+
+
+def valid_data_name(name: str) -> bool:
+    """Whether ``name`` can name starting data: in ``[app.data]`` of contexer.toml and in a check's ``"data"``."""
+    return len(name) <= 40 and _DATA_NAME.fullmatch(name) is not None
+
+
 class Check(BaseModel):
     """Steps to perform, then expectations that must all hold.
 
@@ -342,9 +360,23 @@ class Check(BaseModel):
     steps: list[Step] = Field(default_factory=list)
     expect: list[Expectation] = Field(min_length=1)
     login: bool | None = None
+    # The starting data this check runs from, by its name under ``[app.data]`` in contexer.toml. Its command
+    # runs before the check INSTEAD of ``[app] reset``, not after it: the named data is a whole starting
+    # state ("an account with no reports"), and a state that was "the default, then this" would depend on
+    # what the default leaves behind and cost two commands a check. A command that needs the default first
+    # can run it itself (``npm run db:reset && npm run db:empty``). ``None``: the default reset, as before.
+    data: str | None = None
+
+    @model_validator(mode="after")
+    def _data_is_a_name(self) -> Check:
+        if self.data is not None and not valid_data_name(self.data):
+            raise ValueError(f'"data" is the name of starting data the project defines: {DATA_NAME_RULE}')
+        return self
 
     def describe_lines(self) -> list[str]:
         lines = ["as:     signed-out visitor"] if self.login is False else []
+        if self.data is not None:
+            lines.append(f"data:   {self.data}")
         lines.extend(f"do:     {s.describe()}" for s in self.steps)
         lines.extend(f"expect: {e.describe()}" for e in self.expect)
         return lines
@@ -457,6 +489,8 @@ class CheckResult(BaseModel):
     console_errors: list[str] = Field(default_factory=list)
     # Every browser dialog the page opened during the check, with how it was answered.
     dialogs: list[str] = Field(default_factory=list)
+    # Every file an `upload` step set: its path in the project and its size, never its content.
+    uploads: list[str] = Field(default_factory=list)
     duration_seconds: float = 0.0
     # Evidence files, when the runner was given an artifacts directory.
     screenshot: str | None = None
@@ -483,6 +517,8 @@ class CheckResult(BaseModel):
             return f"Could not perform {self.failed_step}"
         if self.passed:
             proven = "Executed in browser: " + "; ".join(o.description for o in self.outcomes)
+            if self.uploads:
+                proven += f"; uploaded {', '.join(self.uploads)}"
             if self.flaky:
                 return f"{proven} (flaky: the first replay failed, the second passed. First: {self.first_failure})"
             return proven
@@ -523,6 +559,8 @@ class CheckResult(BaseModel):
                 lines.append(f"  actual:   {o.actual}")
         for err in self.page_errors[:3]:
             lines.append(f"  uncaught exception: {err}")
+        if self.uploads:
+            lines.append(f"  the check uploaded: {', '.join(self.uploads)}")
         if self.redirect:
             # The one-line summary said this and the report did not, so the agent was never told.
             moved = f"  the app sent the browser {self.redirect} before the check did anything there"

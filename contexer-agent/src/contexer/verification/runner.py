@@ -33,6 +33,7 @@ from contexer.verification.checks import (
     request_parts,
     secret_allowed,
 )
+from contexer.verification.uploads import Upload, UploadRefused, read_upload, upload_file
 
 if TYPE_CHECKING:
     from playwright.async_api import Browser, BrowserContext, Page
@@ -52,6 +53,26 @@ TraceMode = Literal["off", "on", "on-failure"]
 
 class SignInError(Exception):
     """The configured login flow did not reach a signed-in state."""
+
+
+# What puts the app's data back before a check. Called with nothing for the default (``[app] reset``) and
+# with the name for a check that says ``"data": "<name>"``; it answers why it failed, or ``None``.
+BeforeEach = Callable[..., Awaitable[str | None]]
+
+
+async def _put_data_back(before_each: BeforeEach | None, check: Check) -> str | None:
+    """Give ``check`` the data it starts from. ``None`` when that is done, else the step that failed.
+
+    Every replay passes here, the first and the one after a failure, so a check that names its data never
+    runs from the default data and a flaky one is replayed from the data it named.
+    """
+    if check.data is None:
+        problem = await before_each() if before_each is not None else None
+        return f"the [app] reset ({problem})" if problem else None
+    if before_each is None:
+        return f'the starting data "{check.data}" (this replay was given no [app.data] commands to run)'
+    problem = await before_each(check.data)
+    return f'the [app.data] command for "{check.data}" ({problem})' if problem else None
 
 
 # How long a ``no_errors`` check waits for the page's own short timers to finish before it counts errors.
@@ -108,8 +129,14 @@ class CheckRunner:
         settle_ms: int = 250,
         trace: TraceMode = "off",
         replay_failed: bool = True,
+        project_root: Path | None = None,
     ) -> None:
         self.replay_failed = replay_failed
+        # The project the checks belong to: the only place an `upload` step may take a file from. A replay
+        # of a project's contracts sets it (gate/session.py); without it an upload step is refused.
+        self.project_root = project_root
+        # The files the `upload` steps of the check on each page set, as the evidence names them.
+        self._uploads: weakref.WeakKeyDictionary[Any, list[str]] = weakref.WeakKeyDictionary()
         self.signed_in_url = ""
         self.headless = headless
         self.navigation_timeout = navigation_timeout
@@ -126,15 +153,16 @@ class CheckRunner:
         checks: list[tuple[str, Check]],
         artifacts_dir: Path | None = None,
         storage_state: dict[str, Any] | None = None,
-        before_each: Callable[[], Awaitable[str | None]] | None = None,
+        before_each: BeforeEach | None = None,
         timeout_scale: float = 1.0,
     ) -> list[CheckResult]:
         """Execute ``(criterion_id, check)`` pairs in order and return one result each.
 
         ``storage_state`` is a signed-in session (from :meth:`sign_in`); checks
         run with it unless they say ``"login": false``. ``before_each`` runs
-        before every check (the ``[app] reset`` command) and returns why it
-        failed, or ``None``; a check whose reset failed cannot run.
+        before every check (the ``[app] reset`` command, or the ``[app.data]``
+        command of a check that names its data, which it is then called with)
+        and returns why it failed, or ``None``; a check whose reset failed cannot run.
         ``timeout_scale`` stretches every wait for this run (a dev server
         compiles each page and API route the first time it is hit).
         """
@@ -156,11 +184,9 @@ class CheckRunner:
                 try:
                     results: list[CheckResult] = []
                     for cid, check in checks:
-                        problem = await before_each() if before_each is not None else None
+                        problem = await _put_data_back(before_each, check)
                         if problem:
-                            results.append(
-                                CheckResult(criterion_id=cid, passed=False, failed_step=f"the [app] reset ({problem})")
-                            )
+                            results.append(CheckResult(criterion_id=cid, passed=False, failed_step=problem))
                             continue
                         result = await self._run_one(browser, url, cid, check, artifacts_dir, storage_state)
                         # A check that could not start for want of a sign-in fails the same way every time.
@@ -185,11 +211,11 @@ class CheckRunner:
         check: Check,
         artifacts_dir: Path | None,
         storage_state: dict[str, Any] | None,
-        before_each: Callable[[], Awaitable[str | None]] | None,
+        before_each: BeforeEach | None,
         first: CheckResult,
     ) -> CheckResult:
         """Run a failed check once more, from a reset app. Passing now makes it flaky, not failed."""
-        if before_each is not None and await before_each():
+        if await _put_data_back(before_each, check):
             return first  # the app could not be reset, so a second replay would prove nothing
         second = await self._run_one(browser, url, criterion_id, check, artifacts_dir, storage_state)
         second.duration_seconds += first.duration_seconds
@@ -345,9 +371,18 @@ class CheckRunner:
                 page_errors=list(page_errors),
                 console_errors=list(console_errors),
                 dialogs=list(dialogs),
+                uploads=list(self._uploads.get(page, [])) if page is not None else [],
                 duration_seconds=time.monotonic() - started,
             ).redacted(secret_values)
 
+        for n, step in enumerate(check.steps, 1):
+            if step.action == "upload":
+                # Asked before a variable is read or the page is opened: a check that names a file it may not
+                # send does nothing at all.
+                try:
+                    upload_file(self.project_root, step.value or "")
+                except UploadRefused as exc:
+                    return finish(False, failed_step=f"step {n} '{step.describe()}' ({exc})", blocked=True), None
         refused = [name for name in check.secrets() if not secret_allowed(name)]
         if refused:
             return finish(
@@ -408,7 +443,11 @@ class CheckRunner:
                     failed = f"step {n} '{step.describe()}' ({_short(exc)})"
                     if step.target is None:
                         return finish(False, failed_step=failed), page
+                    if isinstance(exc, UploadRefused):  # the file changed since the check started; nothing was sent
+                        return finish(False, failed_step=failed, blocked=True), page
                     ui = await capture_ui_snapshot(page)
+                    if isinstance(exc, NoFileInput):
+                        return finish(False, failed_step=failed, ui_at_failure=ui), page
                     target = _locate(page, step.target)
                     if not await _any_visible(target, await target.count()):
                         # The target is not on the page: either the feature is
@@ -513,6 +552,11 @@ class CheckRunner:
             return
         if step.target is None:  # validation guarantees this is a target-less "press"
             await page.keyboard.press(value)
+            return
+        if step.action == "upload":
+            found = read_upload(self.project_root, step.value or "")  # the rules again, then one read
+            await _set_files(page, _locate(page, step.target), found, timeout)
+            self._uploads.setdefault(page, []).append(found.describe())
             return
 
         target = await _first_visible(_locate(page, step.target))
@@ -639,6 +683,47 @@ async def _first_visible(loc: PWLocator) -> PWLocator:
         if await candidate.is_visible():
             return candidate
     return loc.first
+
+
+class NoFileInput(Exception):
+    """The target of an ``upload`` step is not a file input and leads to none."""
+
+
+# The file input an element stands for: itself, the one its label is for or wraps, or the one inside it.
+_FILE_INPUT_SCRIPT = """
+(el) => {
+  const isFile = (node) => node instanceof HTMLInputElement && node.type === "file";
+  if (isFile(el)) return el;
+  const label = el.closest("label");
+  if (label && isFile(label.control)) return label.control;
+  return el.querySelector('input[type="file"]');
+}
+"""
+
+
+async def _set_files(page: Page, loc: PWLocator, found: Upload, timeout: float) -> None:
+    """Give ``found`` to the file input ``loc`` names.
+
+    A file input is very often not visible: the page shows a label or a button, and the input is
+    ``sr-only`` or ``display: none``. So nothing here waits for the target to be visible, only to be in
+    the page. A target that is the label (``{"label": ...}`` finds the input itself, ``{"text": ...}`` the
+    label's words) is followed to its input. Anything else is clicked, as a person would, and the file is
+    given to the file chooser the click opens; when none opens, the target is no way to upload.
+    """
+    payload: Any = {"name": found.name, "mimeType": found.mime_type, "buffer": found.content}
+    await loc.first.wait_for(state="attached", timeout=timeout)
+    for i in range(min(await loc.count(), _VISIBILITY_SCAN_LIMIT)):
+        file_input = (await loc.nth(i).evaluate_handle(_FILE_INPUT_SCRIPT)).as_element()
+        if file_input is not None:
+            await file_input.set_input_files(payload, timeout=timeout)
+            return
+    try:
+        async with page.expect_file_chooser(timeout=timeout) as opened:
+            await (await _first_visible(loc)).click(timeout=timeout)
+        chooser = await opened.value
+    except Exception as exc:
+        raise NoFileInput("the target is not a file input, and clicking it opened no file chooser") from exc
+    await chooser.set_files(payload, timeout=timeout)
 
 
 async def _any_visible(loc: PWLocator, count: int) -> bool:

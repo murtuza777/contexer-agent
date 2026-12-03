@@ -53,6 +53,17 @@ Milestone I, spending less on models: [the plan](docs/production/cost.md).
   spread over the apps, so a benchmark can be run before and after a change. Reports carry input, cached
   input and output tokens and cost per run, and `--compare` shows them for both reports. A sample is
   compared only with the same sample (`EVAL-4`).
+- **Checks of one contract can start from different data.** `[app.data]` in `contexer.toml` names more
+  reset commands (`no-reports = "..."`), and a check that says `"data": "no-reports"` starts from that
+  command instead of `[app] reset`. The checklist shows it as `data:   no-reports`, the agent that
+  drafts checks is shown the names and what each loads, and a name the file does not define stops the
+  replay with the names it does define. Tried on a real app: a page with reports and the same page
+  with none, both proven in one contract (`DX-7`).
+- **A check can upload a file**: `{"action": "upload", "target": {"label": "Choose a file"}, "value":
+  "tests/fixtures/report.pdf"}`. The file must already be in the project; a path that leaves it, names
+  a secret or local data, or is over 20 MB is refused and nothing is sent. Hidden inputs, labels and
+  buttons that open the file chooser work. The evidence names the file and its size, never its
+  content. Tried on a real app: a report uploaded through its page and found in the list (`DX-6`).
 - **What the goal states in quotes is checked, or said to be unchecked.** Code reads the sentences a
   goal gives in double quotes and compares them with what the drafted checks expect. The ones no check
   expects go back to the Intent agent once, by name. What is still expected by nothing is listed before

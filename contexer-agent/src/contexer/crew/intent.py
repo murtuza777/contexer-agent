@@ -135,6 +135,7 @@ async def run_intent(
     secrets: Sequence[str] = (),
     max_steps: int = DEFAULT_MAX_STEPS,
     start_data: str = "",
+    data_names: Sequence[str] | None = None,
 ) -> IntentResult:
     """Write or update the intent for ``goal``.
 
@@ -143,6 +144,8 @@ async def run_intent(
     masked in what the model is sent (the page may show the ``[auth]`` password). Of ``sources``
     (``crew/context_sources.py``) only the comments on the issue are used: they say more about what is wanted.
     ``start_data`` is what ``[app] reset`` puts back before every check (``appserver/reset.py: starting_data``).
+    ``data_names`` are the names under ``[app.data]`` a check may give as its ``"data"``; a check that names
+    another is sent back like an invalid one. ``None``: the names are not known here, and none is refused.
     """
     spec = stored or IntentSpec(id=slugify(goal), goal=goal.strip())
     if correction and correction.strip():
@@ -182,7 +185,7 @@ async def run_intent(
     result.spec = spec.model_copy(update={"behaviours": behaviours or spec.behaviours, "assumptions": assumptions})
     result.questions = questions
 
-    valid, invalid = _validated(draft.checks)
+    valid, invalid = _validated(draft.checks, data_names)
     # A check that opens an address nobody gave is sent back like an invalid one. If it comes back the
     # same (a page that does not exist yet has no link to click), it is kept and the guess is said.
     known = _known_addresses(" ".join([goal, spec.goal, *(c.text for c in spec.corrections)]), ui_snapshot, existing)
@@ -205,7 +208,7 @@ async def run_intent(
         _add_usage(result, again)
         wanted = {check_id for check_id, _raw, _why in invalid}
         fixed = [c for c in again.output.checks if c.id in wanted] if isinstance(again.output, _FixedChecks) else []
-        fixed_valid, still_invalid = _validated(fixed)
+        fixed_valid, still_invalid = _validated(fixed, data_names)
         valid += fixed_valid
         answered = {c.id for c in fixed}
         result.dropped = [(check_id, why) for check_id, _raw, why in still_invalid if check_id not in guessed]
@@ -245,7 +248,7 @@ async def run_intent(
         again = await run_agent(covering, model, [], cover_task, run_dir=run_dir, secrets=list(secrets), budget=budget)
         _add_usage(result, again)
         if isinstance(again.output, _Covering):
-            added, not_valid = _validated(again.output.checks)
+            added, not_valid = _validated(again.output.checks, data_names)
             result.dropped += [(check_id, why) for check_id, _raw, why in not_valid]
             # Not sent back a second time: a check that opens an address nobody gave is kept, and the guess is said.
             guesses = [
@@ -444,7 +447,9 @@ def _real_questions(questions: list[Question]) -> list[Question]:
     return kept[:MAX_QUESTIONS]
 
 
-def _validated(drafts: list[DraftCheck]) -> tuple[list[SavedCheck], list[tuple[str, dict[str, Any], str]]]:
+def _validated(
+    drafts: list[DraftCheck], data_names: Sequence[str] | None = None
+) -> tuple[list[SavedCheck], list[tuple[str, dict[str, Any], str]]]:
     valid: list[SavedCheck] = []
     invalid: list[tuple[str, dict[str, Any], str]] = []
     for draft in drafts:
@@ -452,6 +457,14 @@ def _validated(drafts: list[DraftCheck]) -> tuple[list[SavedCheck], list[tuple[s
         check = parse_check(check_id, draft.check)
         if check is None:
             invalid.append((check_id, draft.check, _why_invalid(draft.check)))
+        elif check.data is not None and data_names is not None and check.data not in data_names:
+            # A name the project does not define would stop every replay of the contract before it began.
+            listed = f"the starting data it lists: {', '.join(data_names)}" if data_names else "no starting data to name"
+            why = (
+                f'"data": "{check.data}" names starting data the project does not have; it has {listed}. Name one '
+                'of those, or leave "data" out and expect only what the data every check starts from shows'
+            )
+            invalid.append((check_id, draft.check, why))
         else:
             valid.append(SavedCheck(id=check_id, description=" ".join(draft.description.split()), check=check))
     return valid, invalid

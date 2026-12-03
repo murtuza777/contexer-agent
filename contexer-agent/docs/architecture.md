@@ -231,9 +231,28 @@ be an ARIA role. Aliases: `selector`→`css`; `testid`, `testId`, `data-testid`
 text contains the name; the first visible match is used (at most 20 scanned).
 
 **Steps**: `click`, `fill`, `press`, `select`, `check`, `uncheck`, `hover`,
-`wait`, `goto`, `request`. Target required for click, fill, select, check,
-uncheck, hover; value required for fill, select, press, wait, goto, request.
-`wait` is whole milliseconds up to 10,000.
+`wait`, `goto`, `accept_dialog`, `dismiss_dialog`, `request`, `upload`.
+Target required for click, fill, select, check, uncheck, hover, upload; value
+required for fill, select, press, wait, goto, request, upload. `wait` is
+whole milliseconds up to 10,000.
+
+`upload` sets a file input to a file that is already in the project:
+`{"action": "upload", "target": {"label": "Choose a file"}, "value":
+"tests/fixtures/report.pdf"}`. The value is the file's path from the project
+root, with forward slashes. It is refused when the contract is read, before
+the check opens the page and again when the step runs if it is absolute, has
+a drive letter, a `..` part, a `${NAME}` or an address in it, resolves
+outside the project (links are followed), names a secret or local data (the
+snapshots' `DEFAULT_EXCLUDES`: `.env`, `*.db`, `node_modules/`, ...), is not
+a regular file, or is over 20 MB (`verification/uploads.py`); the check is
+then blocked and nothing is sent. The input may be hidden (`sr-only`,
+`display: none`): the target can be the input, its label (`<label>` around
+it or `for=`), or a button whose click opens the file chooser. A target that
+is none of these is blocked as "not a file input". The file is read once and
+those bytes are what the browser gets; the evidence names the path and the
+size, never the content. A replay knows the project folder through
+`VerificationSession`; a runner with none refuses the step, so the Tester
+and the Intent explorer, which act through their own runner, cannot upload.
 
 `request` asks the app one thing over HTTP: its value is a method (`GET`,
 `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`), a space and a path of the app
@@ -382,6 +401,22 @@ always stopped on exit.
 A shell command run before every check (120 s limit), with `{url}` and
 `{port}` filled in. Checks share the app's server, so data one check saves is
 there for the next; the reset puts it back. A failing reset blocks its check.
+
+`[app.data]` names more such commands (`no-reports = "npm run db:empty"`), and
+a check names one with `"data": "no-reports"` (`Check.data`). Its command runs
+before that check instead of the reset, not after it: named data is a whole
+starting state, and a command that needs the default first can run it itself.
+There is one seam: `VerificationSession.reset_before_each` returns a callable
+that takes the name, and `CheckRunner` calls it through `_put_data_back` before
+the first replay of a check and before the second replay of a failed one, so
+`run`, `verify`, `replay`, `test`, the MCP server and the stop hook all honour
+it. A contract that names data the project does not define is an error before
+any check runs (`VerificationSession.undefined_data`; `verify`, `replay` and
+the MCP replay say it before the app is started). The approval hash covers the
+field when it is set and is unchanged for a check without it.
+`starting_data` lists each name, its command and the files it names for the
+Intent agent, with at most 12,000 characters of file text over all of them,
+and a drafted check that names data the project lacks is sent back once.
 
 ### Process trees (`procutil.py`)
 
@@ -1944,6 +1979,7 @@ and prints the fix under each problem.
 | `[app] install` | `true` | Install dependencies from the lockfile when missing or changed |
 | `[app] env` | `{}` | Extra environment for the app |
 | `[app] reset` | none | Command run before every check; `{url}`, `{port}` |
+| `[app.data] <name>` | none | Command run instead of the reset before a check that says `"data": "<name>"`; `{url}`, `{port}`. Names: lower case letters, digits, dashes |
 | `[auth] url` | `/` | Where sign-in starts |
 | `[auth] steps`, `expect` | — | Sign-in steps and proof, in the check language |
 | `[compiler] provider`, `model` | from setup / keys | Drafting model; any catalog id |

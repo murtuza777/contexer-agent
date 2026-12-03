@@ -8,6 +8,10 @@ Everything is optional; detection fills the gaps. Example::
     ready_path = "/"
     ready_timeout = 120
     install = true
+    reset = "npm run db:reset"               # before every check
+
+    [app.data]                               # other starting data a check can name: "data": "no-reports"
+    no-reports = "npm run db:empty"
 
     [compiler]
     provider = "anthropic"   # or "openai", "openrouter"; default: whichever key is set
@@ -32,7 +36,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from contexer.verification.checks import Check, Expectation, Step
+from contexer.verification.checks import DATA_NAME_RULE, Check, Expectation, Step, valid_data_name
 
 CONFIG_FILE = "contexer.toml"
 
@@ -53,6 +57,19 @@ class AppSettings(BaseModel):
     # Run before every check to put server-side data back (checks share the
     # app's database), e.g. "npm run db:reset". {url} and {port} are filled in.
     reset: str | None = None
+    # More starting data, by name: `[app.data] no-reports = "npm run db:empty"`. A check that says
+    # `"data": "no-reports"` starts from that command instead of `reset`. {url} and {port} are filled in.
+    data: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("data")
+    @classmethod
+    def _named_commands(cls, value: dict[str, str]) -> dict[str, str]:
+        for name, command in value.items():
+            if not valid_data_name(name):
+                raise ValueError(f'"{name}" cannot name starting data: {DATA_NAME_RULE}')
+            if not command.strip():
+                raise ValueError(f'"{name}" has no command: give the command that loads this data, or remove the line')
+        return {name: command.strip() for name, command in value.items()}
 
 
 class GateSettings(BaseModel):

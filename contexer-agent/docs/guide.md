@@ -214,7 +214,7 @@ steps = [
 expect = [{ kind = "url", contains = "/dashboard" }]
 ```
 
-Four things real projects ran into (all found by running Contexer on a real
+Five things real projects ran into (all found by running Contexer on a real
 app, [HealthCare.Ai](https://github.com/murtuza777/HealthCare.Ai)):
 
 - **The app accepts sign-in from one address only.** Set `[app] host` and
@@ -224,6 +224,10 @@ app, [HealthCare.Ai](https://github.com/murtuza777/HealthCare.Ai)):
   each check. When the command names a file in the project (a seed file),
   the agent that drafts the checks is shown it, so a check can expect the
   exact text the seeded data gives.
+- **One page, two states.** A list when the account has records, a sentence
+  when it has none: one reset cannot show both. Name the other data under
+  `[app.data]` (`no-reports = "npm run db:empty"`), and a check that says
+  `"data": "no-reports"` starts from that command instead of the reset.
 - **Commit `contexer.toml`** next to the contracts, or a teammate replays
   signed-in checks signed out. Passwords stay in `.env` or CI secrets.
 - **Use a test account that is past any first-run screen** (consent,
@@ -361,7 +365,7 @@ A check is data, not code. It has **steps** and **expectations**:
 ```
 
 The language is closed: a fixed list of actions (`goto`, `fill`, `click`,
-`check`, `select`, `press`, `request` and a few more) and expectation kinds
+`check`, `select`, `press`, `request`, `upload` and a few more) and expectation kinds
 (`visible`, `text`, `url`, `count`, `status`, `body`, `no_errors` and a few
 more). A model can write a check but cannot make it run arbitrary code.
 Targets are named the way a user sees them (role and name, label, text,

@@ -203,6 +203,9 @@ install = true                           # npm ci (lockfile) / npm install when 
                                          # and again when an agent changes dependencies
 reset = "npm run db:reset"               # before every check (see below); {url} and {port} are filled in
 
+[app.data]                               # other starting data, by name, for a check that says "data": "no-reports"
+no-reports = "npm run db:empty"
+
 [auth]                                   # sign in before checks (see below)
 url = "/login"
 steps = [
@@ -261,6 +264,37 @@ correct app fails "shows 2 entries" because an earlier check added one.
 - The drafting model is told to give the items a check creates unique names
   and to assert on those names, so drafted checks tolerate leftover data. A
   reset is still the reliable fix.
+
+One reset gives every check the same data, and some pages have two states: a
+list when the test account has records, and a sentence such as "Nothing in
+your reports stands out." when it has none. Name the other data under
+`[app.data]`, and a check that needs it says so:
+
+```toml
+[app]
+reset = "npx wrangler d1 execute DB --local --file tests/contexer/seed.sql"   # the default, as before
+
+[app.data]
+no-reports = "npx wrangler d1 execute DB --local --file tests/contexer/empty.sql"
+```
+
+```json
+{ "data": "no-reports", "steps": [{ "action": "goto", "value": "/app/assistant" }],
+  "expect": [{ "kind": "visible", "target": { "text": "Nothing in your reports stands out." } }] }
+```
+
+- Before that check the `no-reports` command runs instead of `reset`, not
+  after it; every other check starts from `reset` as before. A command that
+  needs the default data first runs it itself (`npm run db:reset && ...`).
+- The checklist you approve shows `data:   no-reports` on the check, and the
+  approval covers it. Contracts without `"data"` are unchanged.
+- The agent that drafts checks is shown each name, its command and the file
+  the command names, and uses a name only from that list. When no listed data
+  gives a state the goal describes, it leaves that sentence unchecked and says
+  which data would be needed.
+- A contract that names data `contexer.toml` does not define stops the replay
+  with an error (exit 3) that lists the names it does define, before the app
+  is started. Names are lower case letters, digits and dashes.
 
 ## Architecture
 
