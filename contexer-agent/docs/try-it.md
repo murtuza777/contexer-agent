@@ -73,7 +73,7 @@ contexer doctor
 `contexer setup` asks for a provider, your key (hidden as you type) and a
 model. It sends one real request to the model. Nothing is saved unless the
 model answers. `contexer models --providers` lists
-the 15 providers; for free use, pick **openrouter** with a key from
+the 16 providers; for free use, pick **openrouter** with a key from
 https://openrouter.ai/keys. A stronger model tests better.
 
 In `contexer doctor` every line should be ✓ or !; a ✗ prints its fix

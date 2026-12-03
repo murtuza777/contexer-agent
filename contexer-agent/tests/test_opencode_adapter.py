@@ -279,3 +279,54 @@ def test_opencode_is_started_without_its_language_servers(monkeypatch: pytest.Mo
     kept = opencode_env()
     assert kept["OPENCODE_DISABLE_LSP_DOWNLOAD"] == "false"
     assert json.loads(kept["OPENCODE_CONFIG_CONTENT"])["lsp"] == {"typescript": {"disabled": False}}
+
+
+AZURE_ROOT = "https://my-resource.services.ai.azure.com/openai/v1"
+
+
+def _azure_block(monkeypatch: pytest.MonkeyPatch, model: str | None, **env: str) -> dict | None:
+    import json
+
+    from contexer.agents.opencode_agent import opencode_env
+
+    for name in ("OPENCODE_CONFIG_CONTENT", "AZURE_OPENAI_API_KEY", "AZURE_OPENAI_ENDPOINT", "CONTEXER_LLM_PROVIDER", "CONTEXER_LLM_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    content = opencode_env(model)["OPENCODE_CONFIG_CONTENT"]
+    assert "az-secret-key" not in content  # the key is named, never copied into the configuration
+    return (json.loads(content).get("provider") or {}).get("azure")
+
+
+def test_opencode_is_given_the_azure_deployment_it_is_asked_to_code_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DX-9: with one Azure key, OpenCode codes on the deployment `contexer setup` proved, with no config file written by hand."""
+    expected = {
+        "options": {"baseURL": "https://my-resource.services.ai.azure.com/openai", "apiKey": "{env:AZURE_OPENAI_API_KEY}"},
+        "models": {"gpt-5.4": {}},
+    }
+    # The endpoint as the variable holds it, or as setup saved it for the azure provider.
+    assert _azure_block(monkeypatch, "azure/gpt-5.4", AZURE_OPENAI_API_KEY="az-secret-key", AZURE_OPENAI_ENDPOINT=AZURE_ROOT) == expected
+    assert _azure_block(monkeypatch, "azure/gpt-5.4", AZURE_OPENAI_API_KEY="az-secret-key", AZURE_OPENAI_ENDPOINT="https://my-resource.services.ai.azure.com") == expected
+    saved = {"AZURE_OPENAI_API_KEY": "az-secret-key", "CONTEXER_LLM_PROVIDER": "azure", "CONTEXER_LLM_BASE_URL": AZURE_ROOT}
+    assert _azure_block(monkeypatch, "azure/gpt-5.4", **saved) == expected
+
+
+def test_opencode_gets_no_azure_provider_it_was_not_asked_for_or_cannot_be_given(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    from contexer.agents.opencode_agent import opencode_env
+
+    azure = {"AZURE_OPENAI_API_KEY": "az-secret-key", "AZURE_OPENAI_ENDPOINT": AZURE_ROOT}
+    assert _azure_block(monkeypatch, "openrouter/some-model", **azure) is None  # another provider's model
+    assert _azure_block(monkeypatch, None, **azure) is None
+    assert _azure_block(monkeypatch, "azure/gpt-5.4", AZURE_OPENAI_API_KEY="az-secret-key") is None  # no endpoint known
+    assert _azure_block(monkeypatch, "azure/gpt-5.4", AZURE_OPENAI_ENDPOINT=AZURE_ROOT) is None  # no key
+    # Another provider's saved address is not Azure's.
+    assert _azure_block(monkeypatch, "azure/gpt-5.4", AZURE_OPENAI_API_KEY="az-secret-key", CONTEXER_LLM_PROVIDER="groq", CONTEXER_LLM_BASE_URL=AZURE_ROOT) is None
+    # A person who configured the azure provider themselves keeps exactly what they wrote.
+    mine = {"provider": {"azure": {"options": {"resourceName": "mine"}}}}
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "az-secret-key")
+    monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", AZURE_ROOT)
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", json.dumps(mine))
+    assert json.loads(opencode_env("azure/gpt-5.4")["OPENCODE_CONFIG_CONTENT"])["provider"] == mine["provider"]
+
