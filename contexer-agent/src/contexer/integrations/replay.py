@@ -23,6 +23,9 @@ async def replay(project: Path, contracts: list[Contract], runner: CheckRunner) 
     run = RunDir.create(project)
     session = VerificationSession(project, run, verifier=Verifier(llm_provider=None, runner=runner))
     try:
+        undefined = session.undefined_data(contracts)
+        if undefined is not None:  # known from the contracts and contexer.toml: said before the app is started
+            raise AppStartError(undefined)
         with open_app(project, None, log_path=run.server_log) as app:
             await session.observe(app)
             result = await session.verify(app, contracts, require_approval=True, judged_policy="advisory")
