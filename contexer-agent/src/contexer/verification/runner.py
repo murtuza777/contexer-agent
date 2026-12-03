@@ -47,6 +47,10 @@ _COMPARATOR_KINDS = {"text", "value", "attribute", "css", "url", "title"}
 MAX_RESPONSE_CHARS = 100_000
 _NO_REQUEST = "<no request was made>"
 _VISIBILITY_SCAN_LIMIT = 20
+# How long the sign-in's expectations may take to hold, at least. An ordinary expectation waits 2 s; the
+# first sign-in on a dev server waits for the server to compile the page it lands on. Seen on a real
+# project: the sign-in was judged failed on /login, and the screenshot saved a moment later showed the app.
+SIGN_IN_EXPECT_SECONDS = 20.0
 
 TraceMode = Literal["off", "on", "on-failure"]
 
@@ -137,6 +141,8 @@ class CheckRunner:
         self.project_root = project_root
         # The files the `upload` steps of the check on each page set, as the evidence names them.
         self._uploads: weakref.WeakKeyDictionary[Any, list[str]] = weakref.WeakKeyDictionary()
+        # The steps of the check on each page whose target matched several elements, as the evidence says it.
+        self._ambiguous: weakref.WeakKeyDictionary[Any, list[str]] = weakref.WeakKeyDictionary()
         self.signed_in_url = ""
         self.headless = headless
         self.navigation_timeout = navigation_timeout
@@ -247,7 +253,10 @@ class CheckRunner:
             try:
                 context = await browser.new_context(viewport={"width": 1280, "height": 800}, ignore_https_errors=True)
                 try:
-                    result, page = await self._exercise(context, urljoin(base_url, path), "sign-in", flow, stay_on_app=False)
+                    # A copy with more patience: the checks that follow wait as they always did.
+                    patient = copy.copy(self)
+                    patient.expect_timeout = max(self.expect_timeout, SIGN_IN_EXPECT_SECONDS)
+                    result, page = await patient._exercise(context, urljoin(base_url, path), "sign-in", flow, stay_on_app=False)
                     if not result.passed:
                         problem = [result.summary()]
                         if page is not None:
@@ -372,6 +381,7 @@ class CheckRunner:
                 console_errors=list(console_errors),
                 dialogs=list(dialogs),
                 uploads=list(self._uploads.get(page, [])) if page is not None else [],
+                ambiguous=list(self._ambiguous.get(page, [])) if page is not None else [],
                 duration_seconds=time.monotonic() - started,
             ).redacted(secret_values)
 
@@ -559,7 +569,10 @@ class CheckRunner:
             self._uploads.setdefault(page, []).append(found.describe())
             return
 
-        target = await _first_visible(_locate(page, step.target))
+        target, matched = await _step_target(page, step.target)
+        if matched > 1:
+            said = f"the step on {step.target.describe()} matched {matched} elements on the page; the first was used"
+            self._ambiguous.setdefault(page, []).append(said)
         if step.action == "click":
             await target.click(timeout=timeout)
         elif step.action == "fill":
@@ -669,6 +682,45 @@ def _locate(page: Page, loc: Locator) -> PWLocator:
         return page.get_by_test_id(loc.test_id)
     assert loc.css is not None
     return page.locator(loc.css)
+
+
+def _locate_exact(page: Page, loc: Locator) -> PWLocator | None:
+    """The elements whose name or text is exactly what ``loc`` says, or None when ``loc`` names no text."""
+    if loc.role and loc.name:
+        role = cast(Any, loc.role)
+        whole = re.compile(rf"^\s*{re.escape(loc.name)}\s*$")
+        return page.get_by_role(role, name=loc.name, exact=True).or_(page.get_by_role(role).filter(has_text=whole))
+    if loc.text:
+        return page.get_by_text(loc.text, exact=True)
+    if loc.label:
+        return page.get_by_label(loc.label, exact=True)
+    if loc.placeholder:
+        return page.get_by_placeholder(loc.placeholder, exact=True)
+    return None
+
+
+async def _visible(loc: PWLocator) -> list[PWLocator]:
+    count = await loc.count()
+    return [loc.nth(i) for i in range(min(count, _VISIBILITY_SCAN_LIMIT)) if await loc.nth(i).is_visible()]
+
+
+async def _step_target(page: Page, loc: Locator) -> tuple[PWLocator, int]:
+    """The element a step acts on, and how many visible elements it could have been.
+
+    A name in a check is matched as a part of a name, so a check written from what a person sees still
+    finds its button. Seen on a real project: a click on the button named "Upload" pressed "Cancel
+    upload", which came first on the page. So an element whose name is exactly what the check says is
+    taken before one that only contains it. When several are left, the first is used, as before, and
+    the count is returned so the result can say so.
+    """
+    found = _locate(page, loc)
+    exact = _locate_exact(page, loc)
+    candidates = await _visible(exact) if exact is not None else []
+    if not candidates:
+        candidates = await _visible(found)
+    if not candidates:
+        return found.first, 0  # nothing to see yet: Playwright's own wait applies
+    return candidates[0], len(candidates)
 
 
 async def _first_visible(loc: PWLocator) -> PWLocator:
