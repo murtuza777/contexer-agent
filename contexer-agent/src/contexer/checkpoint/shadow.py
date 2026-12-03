@@ -85,6 +85,25 @@ def is_secret_file(name: str) -> bool:
     return any(fnmatch.fnmatchcase(name, pattern) for pattern in SECRET_FILES)
 
 
+def left_out(name: str) -> bool:
+    """True when ``DEFAULT_EXCLUDES`` covers ``name``: a secret, local data, or a folder of installed code.
+
+    ``name`` is a path in the project with forward slashes. The one reading of the list outside git: what
+    the Intent agent is not shown of the reset command's files, and what a check may not upload.
+    """
+    # Compared in lower case: on Windows and macOS `.ENV` opens `.env`.
+    *folders, file = name.lower().split("/")
+    for pattern in DEFAULT_EXCLUDES:
+        wanted = pattern.strip("/").lower()
+        if pattern.endswith("/"):
+            within = folders[:1] if pattern.startswith("/") else folders
+            if any(fnmatch.fnmatchcase(folder, wanted) for folder in within):
+                return True
+        elif any(fnmatch.fnmatchcase(part, wanted) for part in (*folders, file)):
+            return True
+    return False
+
+
 def unsafe_work_tree(path: str | Path) -> str | None:
     """Why ``path`` must not be snapshotted, if it must not: a home folder or a drive root holds far
     more than an app, and a snapshot would copy all of it."""

@@ -11,12 +11,11 @@ from __future__ import annotations
 
 import re
 import subprocess
-from fnmatch import fnmatchcase
 from pathlib import Path
 from urllib.parse import urlparse
 
 from contexer.appserver.detect import shell_argv
-from contexer.checkpoint.shadow import DEFAULT_EXCLUDES
+from contexer.checkpoint.shadow import left_out
 from contexer.procutil import child_env, popen_args
 
 RESET_TIMEOUT_SECONDS = 120.0
@@ -78,24 +77,9 @@ def _named_files(project: Path, command: str) -> list[tuple[str, Path]]:
         if not inside:
             continue
         name = path.relative_to(root).as_posix()
-        if not _left_out(name):
+        if not left_out(name):
             found.setdefault(name, path)
     return list(found.items())
-
-
-def _left_out(name: str) -> bool:
-    """True when the snapshots' default excludes cover ``name``: a secret, local data, or a folder of installed code."""
-    # Compared in lower case: on Windows and macOS `.ENV` opens `.env`.
-    *folders, file = name.lower().split("/")
-    for pattern in DEFAULT_EXCLUDES:
-        wanted = pattern.strip("/").lower()
-        if pattern.endswith("/"):
-            within = folders[:1] if pattern.startswith("/") else folders
-            if any(fnmatchcase(folder, wanted) for folder in within):
-                return True
-        elif any(fnmatchcase(part, wanted) for part in (*folders, file)):
-            return True
-    return False
 
 
 def run_reset(
