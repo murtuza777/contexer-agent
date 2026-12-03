@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-Milestone I, spending less on models: [the plan](docs/production/cost.md).
+## 0.9.0 — 2026-12-04
+
+Milestone I, spending less on models: [the plan](docs/production/cost.md). The field test of
+2026-12-02 on a real app, and a first setup from nothing on Azure on 2026-12-03.
 
 ### Added
 
