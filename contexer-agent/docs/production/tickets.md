@@ -29,7 +29,7 @@ Not listed: what was fixed on 2026-11-24 ([audit.md](audit.md) §4).
 | G | AGT-1, AGT-2, AGT-3, AGT-4 |
 | H | REL-9, REL-10, REL-11, DOC-2, CLN-1 |
 | I | COST-5, COST-6, COST-7, COST-8, CTX-6, MOD-6, MOD-7, MOD-8, EVAL-4, EVAL-5, REL-12 ([cost.md](cost.md)) |
-| J | AGT-5, AGT-6, SEC-11, REL-13, REL-14, REL-15, DX-6, DX-7; open: AGT-7, CLN-2, REL-16, REL-17 ([field test](field-test-2026-12-02.md)) |
+| J | AGT-5, AGT-6, SEC-11, REL-13, REL-14, REL-15, REL-16, REL-17, DX-6, DX-7; open: AGT-7, CLN-2 ([field test](field-test-2026-12-02.md)) |
 | K | DX-8, MOD-9, DX-9; open: MOD-10 (first setup as a new user, 2026-12-03) |
 
 Critical path: SEC-1 → SEC-2 → SEC-4 → REL-1 → REL-3 → REL-5 → INT-1 →
@@ -1767,14 +1767,34 @@ with the code, not from the audit.
 - **CLN-2 One way to draft checks.** `contexer run` drafts with the Intent
   agent; `contexer contract draft` drafts another way and gave different
   checks for the same goal.
-- **REL-16 A step whose target matches two elements says so.** The runner
-  takes the first match. On 2026-12-03 a click on the button named
-  "Upload" pressed "Cancel upload" (a name is matched as a part), the form
-  closed, and the check failed with nothing saying why.
-- **REL-17 Sign-in waits for the address it expects.** On a dev server
-  that had not compiled yet, `[auth]`'s `expect url contains /app` was read
-  while the browser was still on `/login`; the screenshot taken a moment
-  later shows the signed-in app. A second replay passed.
+
+### REL-16 A step acts on the element with exactly that name
+- **Type.** Reliability, checks. **Priority.** P1. **Effort.** S.
+- **Problem.** Seen live 2026-12-03: a click on the button named "Upload"
+  pressed "Cancel upload". A name is matched as a part of a name and the
+  first match was taken, with nothing said.
+- **Built 2026-12-03.** `verification/runner.py: _step_target`: a visible
+  element whose name, text, label or placeholder is exactly what the check
+  says is taken first; otherwise the first visible match, as before. When
+  more than one is left, `CheckResult.ambiguous` says how many the step
+  matched, and a failed check prints it. Tests:
+  `tests/test_trial_faults.py`. Tried live: the same click on the app now
+  presses "Upload". Open: expectations still take the first match; a
+  step on several equal matches is not blocked, only said; the upload
+  step and the agents' own browser tools do not use it.
+
+### REL-17 Sign-in waits for a slow first page
+- **Type.** Reliability. **Priority.** P1. **Effort.** S.
+- **Problem.** Seen live 2026-12-03 on a dev server that had not compiled
+  yet: `[auth]`'s `expect url contains /app` was read after 2 s, while the
+  browser was still on `/login`; the screenshot saved a moment later
+  showed the signed-in app.
+- **Built 2026-12-03.** `sign_in` runs its flow with at least
+  `SIGN_IN_EXPECT_SECONDS` (20 s) for its expectations, on a copy of the
+  runner, so the checks wait as before. Tests:
+  `tests/test_trial_faults.py`. Open: a sign-in that really fails is
+  reported up to 20 s later; the number is not a setting; not seen again
+  on a cold server since, because the server was warm.
 
 ### COST-8 The Intent result is reused when nothing changed
 - **Type.** Cost. **Priority.** P3. **Effort.** S. **Depends on.** COST-7.

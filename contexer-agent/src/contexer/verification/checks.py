@@ -491,6 +491,8 @@ class CheckResult(BaseModel):
     dialogs: list[str] = Field(default_factory=list)
     # Every file an `upload` step set: its path in the project and its size, never its content.
     uploads: list[str] = Field(default_factory=list)
+    # Every step whose target matched more than one element the person can see, and which one was used.
+    ambiguous: list[str] = Field(default_factory=list)
     duration_seconds: float = 0.0
     # Evidence files, when the runner was given an artifacts directory.
     screenshot: str | None = None
@@ -561,6 +563,9 @@ class CheckResult(BaseModel):
             lines.append(f"  uncaught exception: {err}")
         if self.uploads:
             lines.append(f"  the check uploaded: {', '.join(self.uploads)}")
+        for said in self.ambiguous[:3]:
+            # A check that failed after acting on one of several look-alikes may have acted on the wrong one.
+            lines.append(f"  {said}")
         if self.redirect:
             # The one-line summary said this and the report did not, so the agent was never told.
             moved = f"  the app sent the browser {self.redirect} before the check did anything there"
