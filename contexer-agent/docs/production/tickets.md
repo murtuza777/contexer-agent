@@ -29,7 +29,7 @@ Not listed: what was fixed on 2026-11-24 ([audit.md](audit.md) §4).
 | G | AGT-1, AGT-2, AGT-3, AGT-4 |
 | H | REL-9, REL-10, REL-11, DOC-2, CLN-1 |
 | I | COST-5, COST-6, COST-7, COST-8, CTX-6, MOD-6, MOD-7, MOD-8, EVAL-4, EVAL-5, REL-12 ([cost.md](cost.md)) |
-| J | AGT-5, AGT-6, SEC-11, REL-13, REL-14, REL-15; open: AGT-7, DX-6, DX-7, CLN-2 ([field test](field-test-2026-12-02.md)) |
+| J | AGT-5, AGT-6, SEC-11, REL-13, REL-14, REL-15, DX-6, DX-7; open: AGT-7, CLN-2, REL-16, REL-17 ([field test](field-test-2026-12-02.md)) |
 
 Critical path: SEC-1 → SEC-2 → SEC-4 → REL-1 → REL-3 → REL-5 → INT-1 →
 INT-2 → DX-1 → DX-3 → DOC-1 → REL-11. BRIEF-1 runs beside INT-1.
@@ -1719,21 +1719,61 @@ with the code, not from the audit.
   again, so a hung command can cost the limit twice; the state is still
   `succeeded`.
 
+### DX-6 A check can upload a file
+- **Type.** Developer experience, checks. **Priority.** P1. **Effort.** M.
+- **Problem.** No step set a file input, so a feature that starts with an
+  upload (a lab report, an avatar, a CSV import) could not be checked
+  through its page; the field test seeded the database instead.
+- **Built 2026-12-03.** An `upload` step (`verification/uploads.py`). The
+  value is a path from the project root, refused when the contract is read,
+  before the page opens and again when the step runs: absolute, a drive
+  letter, `..`, `${NAME}`, an address, outside the project after links are
+  followed, a secret or local data (`left_out`, now in
+  `checkpoint/shadow.py`), not a regular file, over 20 MB. The target is the
+  input, its label, or a button that opens the file chooser; hidden inputs
+  work. The file is read once and the result names path and size. The
+  project folder reaches the runner from `VerificationSession` and from
+  `contexer test`'s two replays. Tests: `tests/test_upload_step.py`. Tried
+  live on HealthCare.Ai 2026-12-03: a report uploaded through the Reports
+  page and found in the list. Open: one file per step; the Tester and the
+  Intent agent have no upload tool; the test of a link to a secret inside
+  the project is skipped on Windows without the right to make links.
+
+### DX-7 Checks of one run can start from different data
+- **Type.** Developer experience, checks. **Priority.** P1. **Effort.** M.
+- **Problem.** `[app] reset` is one state. Two states of one page (signs
+  shown, nothing stands out) could not both be checked; `contract draft` on
+  `gpt-5.4` and on DeepSeek both wrote checks that contradict each other
+  for this reason.
+- **Built 2026-12-03.** `[app.data]` names more reset commands; a check's
+  `"data"` names one, which runs instead of the default reset, also on the
+  second replay of a flaky check. The name is in the approval hash only
+  when set. A name the project does not define stops the replay before the
+  browser. The Intent agent is shown each name, its command and the file it
+  names, and the drafting rules say to use them and never to expect two
+  states from one. Tests: `tests/test_named_data.py`. Tried live on
+  HealthCare.Ai 2026-12-03: the Assistant page with the seeded reports and
+  with none, both proven in one contract. Open: the Intent agent has not
+  yet been seen to choose a name by itself on a live model; a data set is
+  one command, with no parameters.
+
 ### Open after the field test of 2026-12-02 (not built)
 - **AGT-7 A review note that is right can start a repair.** A model's note
   is never `backed`, so it never starts a repair. In run 2 the reviewer on
   DeepSeek named two real faults, one of them a test name the goal listed.
   Needs a way for code to back a note (a failing test the reviewer writes,
   or a goal sentence the note quotes) before any note may cost a turn.
-- **DX-6 A check can upload a file.** No step sets a file input, so a
-  feature that starts with an upload cannot be checked through its page.
-- **DX-7 Checks of one run can start from different data.** `[app] reset`
-  is one state. Two states of one page (signs shown, nothing stands out)
-  cannot both be checked; `contract draft` on `gpt-5.4` and on DeepSeek both
-  wrote checks that contradict each other for this reason.
 - **CLN-2 One way to draft checks.** `contexer run` drafts with the Intent
   agent; `contexer contract draft` drafts another way and gave different
   checks for the same goal.
+- **REL-16 A step whose target matches two elements says so.** The runner
+  takes the first match. On 2026-12-03 a click on the button named
+  "Upload" pressed "Cancel upload" (a name is matched as a part), the form
+  closed, and the check failed with nothing saying why.
+- **REL-17 Sign-in waits for the address it expects.** On a dev server
+  that had not compiled yet, `[auth]`'s `expect url contains /app` was read
+  while the browser was still on `/login`; the screenshot taken a moment
+  later shows the signed-in app. A second replay passed.
 
 ### COST-8 The Intent result is reused when nothing changed
 - **Type.** Cost. **Priority.** P3. **Effort.** S. **Depends on.** COST-7.

@@ -71,10 +71,11 @@ Found by reading the runs' own records. Each is a ticket.
    minutes (`REL-14`).
 5. **The Planner used its 12 steps and handed in nothing**: 192,274 input tokens for no brief
    (`AGT-6`).
-6. Not built yet: a model's review note never starts a repair, even when it is right (in run 2 the
-   reviewer named two real faults, one of them a name the goal listed); a check cannot upload a
-   file; every check of a run starts from the same data, so two states of one page cannot both be
-   checked; `contract draft` and `run` draft checks in two different ways.
+6. A check could not upload a file, and every check of a run started from the same data, so two
+   states of one page could not both be checked (`DX-6`, `DX-7`, built the next day).
+7. Not built yet: a model's review note never starts a repair, even when it is right (in run 2 the
+   reviewer named two real faults, one of them a name the goal listed); `contract draft` and `run`
+   draft checks in two different ways.
 
 ## What worked
 
@@ -127,6 +128,18 @@ The four held-out misses of run 3 are the same kind as before (units, VLDL read 
 the goal does not state them, so no check does. One drafted check has a description that says the
 opposite of what it expects (it describes the diabetes sentence as shown and expects it absent);
 the expectation is the right one.
+
+## The two gaps in what a check can do, built the next day
+
+`DX-7` (a check names the data it starts from) and `DX-6` (a check can upload a file) were built on
+2026-12-03 and tried on this app with a contract written by hand: the Assistant page with the
+seeded reports, the same page with none ("Nothing in your reports stands out."), and a report
+uploaded through the Reports page and found in the list. 3 of 3 proven, 32 s.
+
+Two faults showed on the way, both filed and not built. A click on the button named "Upload"
+pressed "Cancel upload", because a name is matched as a part and the first match is taken
+(`REL-16`). And on a dev server that had not compiled yet, sign-in was judged failed a moment
+before the browser reached the app (`REL-17`); the second replay passed.
 
 ## What this says about the benchmark
 
