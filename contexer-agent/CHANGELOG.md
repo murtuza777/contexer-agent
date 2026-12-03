@@ -6,6 +6,20 @@ Milestone I, spending less on models: [the plan](docs/production/cost.md).
 
 ### Added
 
+- **Contexer's own model can be your Claude Code login, with no API key.** `contexer setup --provider
+  claude-code` asks for no key: every call Contexer makes (drafting the checks, each step of its
+  agents) is one `claude -p` with its tools off, in an empty folder, on the login `claude` already
+  has. An agent's tools are described in the message and the calls it names come back as ordinary tool
+  calls, so the Tester, the Reviewer and the others run as on any model. Setup suggests Claude Code as
+  the coding agent on the same model: one model for checking and for coding. Tried live with no key
+  set: setup proved an answer and a tool call, `contexer contract draft` drafted five checks, and an
+  agent ran a tool and handed in its answer. A call takes a few seconds longer than over an API, and a
+  dollar limit needs prices in `[agents]` (`MOD-9`).
+- **One Azure key for checking and for coding.** With OpenCode as the coding agent and an Azure
+  deployment as its model (`azure/<deployment>`), Contexer describes the deployment to the OpenCode
+  server it starts: no OpenCode config file to write. `contexer setup --provider azure` now offers
+  OpenCode on the deployment it just proved. The key is passed by name, not copied. Tried live on
+  OpenCode 1.4.3 with a DeepSeek deployment (`DX-9`).
 - **OpenCode is held to the approved checks, from inside OpenCode.** `contexer init --agent opencode`
   registers the MCP server in `opencode.json` and installs a small plugin
   (`.opencode/plugins/contexer.js`). When a session goes idle the plugin replays the approved checks; if
@@ -92,6 +106,16 @@ Found in a field test on a real app with an open model:
 
 ### Fixed
 
+- **`contexer setup` on Azure offers your deployments.** It listed every model Azure sells and
+  suggested the first, an image model, which no resource can chat with. It now lists the resource's
+  deployments with the model each serves (also in `contexer models --provider azure`, which reads
+  `AZURE_OPENAI_ENDPOINT`), and asks for "Your Azure endpoint" in place of a gateway URL.
+- **A model that does not answer in `contexer setup` is asked for again.** Setup ended there, so the
+  provider and the key had to be entered again to try another model. With `--model` or `--yes` it
+  still exits with code 1. A key the provider accepted is saved at once, so it is not typed again;
+  a model is still saved only after it answered.
+- The model question in `contexer setup` says what the model is for: Contexer's own work (drafting the
+  checks, the tester and the reviewer). The coding agent is the question after it.
 - **A step acts on the element with exactly the name the check gives.** A click on the button named
   "Upload" pressed "Cancel upload", which came first on the page, because a name is matched as a part
   of a name. An element whose name or text is exactly what the check says is now taken before one that

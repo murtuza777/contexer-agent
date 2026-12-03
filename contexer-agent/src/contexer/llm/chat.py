@@ -83,7 +83,7 @@ def resolve_model(provider: str, model: str | None = None, config: ContexerConfi
         api_key = spec.key() or ("local" if spec.local else None)
         chosen = chosen or spec.default_model
         base_url = normalize_endpoint(base_override) if base_override else spec.endpoint()
-        if not base_url:
+        if not base_url and not spec.cli:
             where = f"{spec.base_url_env} or CONTEXER_LLM_BASE_URL" if spec.base_url_env else "CONTEXER_LLM_BASE_URL"
             raise ValueError(f"The '{spec.id}' provider needs a base URL: set {where} or run `contexer setup`.")
     if not chosen:
@@ -150,6 +150,11 @@ def chat_model_from(
     A model built with an effort or a cache key survives a provider that refuses it: see :func:`_drops_refused`.
     """
     config = config or load_config()
+    if choice.spec.cli:
+        # The coding agent's own CLI and login answer (`llm/agent_cli.py`). It takes no effort and no cache key.
+        from contexer.llm.agent_cli import ClaudeCodeChatModel
+
+        return ClaudeCodeChatModel(model_name=choice.model)
     if choice.spec.protocol == "anthropic":
         # `output_config` and not the class's `effort`: that one also switches adaptive thinking on.
         asked: dict[str, Any] = {"output_config": {"effort": effort}} if effort else {}

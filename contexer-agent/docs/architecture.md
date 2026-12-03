@@ -1086,7 +1086,7 @@ default_model, opencode_id, native_agent, local, note)`:
 | `openrouter` | `OPENROUTER_API_KEY` | openrouter.ai/api/v1 | `nvidia/nemotron-3-ultra-550b-a55b:free` | — |
 | `anthropic` | `ANTHROPIC_API_KEY` | api.anthropic.com/v1 (Anthropic protocol) | `claude-opus-5-5` | Claude Code |
 | `openai` | `OPENAI_API_KEY` | api.openai.com/v1 | `gpt-5` | Codex |
-| `azure` | `AZURE_OPENAI_API_KEY` | your own, from `AZURE_OPENAI_ENDPOINT` (Azure AI Foundry; the model is your deployment name) | — | — |
+| `azure` | `AZURE_OPENAI_API_KEY` | your own, from `AZURE_OPENAI_ENDPOINT` (Azure AI Foundry; the model is your deployment name; OpenCode is told the deployment when Contexer starts it) | — | — |
 | `google` | `GEMINI_API_KEY` | generativelanguage.googleapis.com/v1beta/openai | — | — |
 | `groq` | `GROQ_API_KEY` | api.groq.com/openai/v1 | — | — |
 | `deepseek` | `DEEPSEEK_API_KEY` | api.deepseek.com | — | — |
@@ -1097,6 +1097,7 @@ default_model, opencode_id, native_agent, local, note)`:
 | `cerebras` | `CEREBRAS_API_KEY` | api.cerebras.ai/v1 | — | — |
 | `nvidia` | `NVIDIA_API_KEY` | integrate.api.nvidia.com/v1 | — | — |
 | `ollama` | `OLLAMA_API_KEY` | localhost:11434/v1 (local, no key needed) | — | — |
+| `claude-code` | none: the `claude` CLI's own login | none: one `claude -p` per call, tools off (`llm/agent_cli.py`) | `default` (the model Claude Code is set to) | Claude Code |
 | `custom` | `CONTEXER_CUSTOM_API_KEY` | `--base-url` | — | — |
 
 Providers without a native agent build through OpenCode as
@@ -1643,7 +1644,9 @@ provider's own variable (`OPENROUTER_MODEL`, `OPENAI_MODEL`,
   those values.
 - `contexer setup` flow: provider → key (hidden input, or reuse an existing
   one) → `check_key` → model from the provider's list (OpenRouter suggests
-  free models with tools) → `try_model` → coding agent (the provider's native
+  free models with tools; Azure lists the resource's deployments, because
+  its `/models` is every model Azure sells) → `try_model`, and at the prompt
+  a model that does not answer is asked for again → coding agent (the provider's native
   agent if installed, else OpenCode) → save → check Chromium and offer to
   install it.
 
