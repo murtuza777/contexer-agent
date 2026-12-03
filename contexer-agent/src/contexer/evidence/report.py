@@ -396,7 +396,7 @@ def _loop_details(run: AgentRunSummary) -> str:
         rows = "".join(
             f"<tr><td>{_e(n.severity)}</td><td>{_e(n.category)}</td>"
             f"<td><code>{_e(n.file)}{f':{n.line}' if n.line else ''}</code></td>"
-            f"<td>{'a program' if n.backed else 'a model (advice)'}</td><td>{_e(n.explanation)}</td></tr>"
+            f"<td>{_e(n.found_by or ('a program' if n.backed else 'a model (advice)'))}</td><td>{_e(n.explanation)}</td></tr>"
             for n in run.review
         )
         parts.append(

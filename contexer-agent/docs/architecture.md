@@ -770,7 +770,7 @@ when there are other approved contracts and no baseline yet, `plan` leads to
 | `ensure_app` | Starts or refreshes the app | No |
 | `test` | Replays every approved check in Chromium | No |
 | `score` | Scores the attempt, reverts a worse one to the best, ends the run on a pass or when no round is left | No |
-| `review` | Reads the diff of an attempt that passed: a scan, the project's own commands, the Reviewer. May ask for one repair; cannot fail the run | The Reviewer, when a model is configured |
+| `review` | Reads the diff of an attempt that passed: a scan, the project's own commands, the Reviewer. May ask for one repair; cannot fail the run | The Reviewer, the Prover and the Referee, when a model is configured |
 | `triage` | Chooses the next move among the legal ones | Triage, when a model is configured; otherwise the 0.4 rules |
 | `ask_user` | Waits for a person's answer to Triage's question | No |
 | `diagnose` | Writes the repair prompt from the browser's evidence; adds the Diagnoser's brief as a marked lead | The Diagnoser, when a model is configured |
@@ -863,6 +863,38 @@ when there are other approved contracts and no baseline yet, `plan` leads to
     and `list_changed_files`, all read-only. Its notes must name a file
     the diff touches, are capped at 500 characters and 20 notes, and
     repeat nothing the scan found.
+  - the Prover (`ask_for_tests`), when the Reviewer left notes above
+    low and the project has a `test` script: a second call that is
+    given the notes (at most 8), the goal, the checks and the start of
+    one of the project's own test files, and hands in a unit test and
+    a quoted sentence for the notes it can. Code decides the rest
+    (`crew/proofs.py`, `prove_notes`): the sentence has to be in the
+    goal or in an approved check word for word, the file has to be a
+    new test file inside the project, and the test has to assert
+    something. Then `npm run test -- <file>` runs that one file (at
+    most 3 for a review, 300 s each and never more than `[review]
+    command_timeout`) and the file is taken out again.
+    A run that failed on an assertion makes the note `backed`, so it
+    may ask for the one repair, unless the Referee sets the test
+    aside (`referee_tests`): one more call, with no tools, that is
+    shown the goal, the checks, the quoted sentence, the test and
+    what it printed, and not the note. It answers whether the goal's
+    own words require what the test expects for its input. A test it
+    does not call required, or says nothing about, is set aside and
+    its note is advice again. The first test this was tried with on a
+    real app failed as written and was wrong: it took a rule the goal
+    states for two lab tests and applied it to a third. A test that
+    passed, could not be loaded or did not finish leaves the note as
+    advice too, and the report says which. After the repair the review runs the same
+    text again (`settle_proofs`): a test that passes now is kept in
+    the project and listed as a low note that says a model wrote it;
+    one that still fails is dropped and its note stays open. A repair
+    that breaks a check is undone as before, and the test goes with
+    it. What code does not know: whether the test asserts what the
+    quoted sentence means. That is why the test is shown in the
+    repair prompt and named in the pull request.
+    `[review] prove_notes = false` in `contexer.toml` turns all of
+    this off.
 
   A note from the first two is `backed`: code saw it. A note from the
   model is advice and is never `backed`. When there is a backed note of
@@ -1601,6 +1633,8 @@ and is not checked again.
 | Diagnoser | `read_file`, `grep` | No. Both are read-only and confined |
 | Planner | `read_file`, `grep` | No. The Diagnoser's two tools. Code adds its brief after the first instruction |
 | Reviewer | `read_file`, `grep`, `list_changed_files` | No. All three are read-only and confined. The project's `test`, `lint` and `typecheck` scripts are run by code before the agent starts, not by the agent; files they write are put back |
+| Prover | `read_file`, `grep` | No. It hands in the text of a test; code writes it to a new test file, runs it with the project's `test` script and removes it. The file stays only when it failed before a repair and passes after it |
+| Referee | none (only `submit`) | No. It can only set aside a test that failed; with no answer from it, every test is set aside |
 
 Only the external coding agent edits the project. A new tool for an agent
 has to be added to this table and to `test_each_agent_has_exactly_the_tools_in_the_audit_table`.
@@ -2000,6 +2034,7 @@ and prints the fix under each problem.
 | `[agents.<name>] model`, `provider`, `max_steps` | the default model, the agent's own cap | Per agent: `intent`, `planner`, `tester`, `challenger`, `triage`, `diagnoser`, `reviewer`. Read by `run` and `test`. `provider` needs `model`; a model that cannot be built stops the command |
 | `[agents] effort`, `[agents.<name>] effort` | none: nothing is sent | How hard a reasoning model thinks: `"low"`, `"medium"` or `"high"`; any other value is refused when the file is read. The agent's own wins over `[agents]`. Sent only to a model known to take it (OpenAI and Azure reasoning models, Claude, and what OpenRouter lists); otherwise left out, and `contexer doctor` says so. A provider that refuses it costs one repeated call, after which it is no longer sent |
 | `[review] dependency_lookup` | `true` | Whether the review asks npm or PyPI about each package a change adds. `false`: no request, no note. A misspelt key in `[review]` is an error |
+| `[review] prove_notes` | `true` | Whether a model is asked for a unit test for the review's notes, and whether such a test is run with the project's `test` script. `false`: no Prover, no Referee, no test; the model's notes are advice only |
 | `[review] command_timeout` | 600 | Seconds each of the project's own commands (`npm run test`, `lint`, `typecheck`) may take in the review, not all of them together. A command that takes longer is stopped: the run says the project's tests are not known to pass and a pull request stays a draft. Must be above 0 |
 | `[limits] tokens` | 1,500,000 | Tokens (in and out) Contexer's own agents may use in one run |
 | `[limits] cost_usd` | none | Cost limit for the same. Refused at the start when a model that will be called has no known price |

@@ -124,6 +124,8 @@ class AgentScript(BaseChatModel):
         "You are the Challenger": "challenger",
         "You are Triage": "triage",
         "You are the Reviewer": "reviewer",
+        "You are the Prover": "prover",
+        "You are the Referee": "referee",
     }
 
     def __init__(self, **queues: Any) -> None:
@@ -159,6 +161,10 @@ class AgentScript(BaseChatModel):
             reply = submit()
         elif agent == "reviewer":
             reply = submit(notes=[])
+        elif agent == "prover":
+            reply = submit(tests=[])
+        elif agent == "referee":
+            reply = submit(verdicts=[])  # no answer on any test: each is set aside
         elif agent == "challenger":
             reply = submit(verdicts=[])
         elif agent == "triage":
