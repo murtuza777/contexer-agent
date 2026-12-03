@@ -29,7 +29,7 @@ Not listed: what was fixed on 2026-11-24 ([audit.md](audit.md) §4).
 | G | AGT-1, AGT-2, AGT-3, AGT-4 |
 | H | REL-9, REL-10, REL-11, DOC-2, CLN-1 |
 | I | COST-5, COST-6, COST-7, COST-8, CTX-6, MOD-6, MOD-7, MOD-8, EVAL-4, EVAL-5, REL-12 ([cost.md](cost.md)) |
-| J | AGT-5, AGT-6, SEC-11, REL-13, REL-14, REL-15, REL-16, REL-17, DX-6, DX-7; open: AGT-7, CLN-2 ([field test](field-test-2026-12-02.md)) |
+| J | AGT-5, AGT-6, SEC-11, REL-13, REL-14, REL-15, REL-16, REL-17, REL-18, DX-6, DX-7; open: AGT-7, CLN-2 ([field test](field-test-2026-12-02.md)) |
 | K | DX-8, MOD-9, DX-9, DX-10; open: MOD-10 (first setup as a new user, 2026-12-03) |
 
 Critical path: SEC-1 → SEC-2 → SEC-4 → REL-1 → REL-3 → REL-5 → INT-1 →
@@ -1795,6 +1795,39 @@ with the code, not from the audit.
   `tests/test_trial_faults.py`. Open: a sign-in that really fails is
   reported up to 20 s later; the number is not a setting; not seen again
   on a cold server since, because the server was warm.
+
+### REL-18 A stopped run does not wait forever on its browser
+- **Type.** Reliability. **Priority.** P1. **Effort.** M.
+- **Problem.** Seen 2026-12-03 on a machine with under 400 MB of memory
+  free: `tests/test_run_cli.py::test_resume_continues_a_stopped_run`
+  never returned (17 minutes, then killed), and the full suite stopped
+  the same way twice at 97%. `asyncio.run` was in `_cancel_all_tasks`.
+- **Cause, reproduced.** Playwright (1.62, `_connection.py: _inner_send`)
+  answers a cancelled call by sending `__abort__` and waiting again,
+  with no limit, for the driver's answer. When the event loop ends with
+  a check still in its browser, asyncio cancels Playwright's reader task
+  in the same sweep, so no answer can arrive. A 30-line script that
+  leaves `CheckRunner.run` running when the loop ends hung every time,
+  at 0.3 s, 2 s and 6 s into the check. Ctrl+C alone cancels only the
+  main task, and the reader is then alive to answer; the hang needs a
+  task other than the main one in the browser when the loop ends, or a
+  driver that does not answer.
+- **Built 2026-12-03.** `browser/launch.py`: `chromium()` and
+  `start_chromium()` start Playwright and Chromium beside a wait of
+  `START_TIMEOUT_SECONDS` (90 s) and raise `BrowserStartError`;
+  `close_browser()` closes beside a wait of 5 s (1 s after a cancel);
+  `Guard` is a task that only waits, and when the loop's last sweep
+  cancels it, it fails the connection (`Connection.cleanup`) so every
+  waiting call ends; when a limit passes the driver's process tree is
+  ended. Used by `CheckRunner.run` and `sign_in`, the access probe, the
+  observer, `chromium_status` (doctor) and `BrowserSession`. Tests in
+  `tests/test_browser_stop.py`: five with a fake Playwright, one with a
+  real browser in its own process (150 s and killed before; 7 s after).
+- **Not done.** The guard reaches Playwright through private names; a
+  Playwright that moves them makes the real-browser test fail, not the
+  product silently. A run whose driver stops answering in the middle of
+  a check, with nothing cancelled, still waits for that step's own
+  timeout. Not tried with the memory actually exhausted again.
 
 ### COST-8 The Intent result is reused when nothing changed
 - **Type.** Cost. **Priority.** P3. **Effort.** S. **Depends on.** COST-7.

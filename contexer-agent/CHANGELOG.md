@@ -129,6 +129,13 @@ Found in a field test on a real app with an open model:
 - **Sign-in waits for a slow first page.** The `[auth]` flow's expectations now get at least 20 s. On a
   dev server that had not compiled yet, a sign-in that worked was judged failed after 2 s. A sign-in
   that really fails is reported up to 20 s later than before (`REL-17`).
+- **A stopped run no longer waits forever on its browser.** When a run ended while a check was still in
+  its browser, the process never exited: Playwright answers a cancelled call by waiting for its driver
+  again, and at that moment nothing is left to answer. Starting the browser now has a limit of 90 s
+  (a check then fails with "the browser did not start within 90 s"), closing it has a limit of 5 s,
+  the waiting calls are woken when everything is cancelled at once, and the browser's processes are
+  ended when a limit passes. This covers the checks, the sign-in, the access probe, `contexer doctor`
+  and the tester's browser (`REL-18`).
 - **A run no longer ends on a bare "Succeeded" when something did not finish.** A project command the
   review stopped at its time limit is now a high note, kept in `run.json` with its seconds and limit, and
   holds a pull request as a draft; it starts no repair turn. A coding turn stopped at its time limit is

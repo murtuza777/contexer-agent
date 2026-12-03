@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import sys
 
+from contexer.browser.launch import chromium
+
 # Playwright has to be run with the Python that Contexer is installed in. After `uv tool install` or `pipx`
 # that is not the `python` on PATH, so the hints never say `python -m playwright`.
 INSTALL_COMMAND = "contexer setup --browser"
@@ -40,14 +42,11 @@ def browser_problem(error: str | None) -> str | None:
 async def chromium_status() -> tuple[bool, str]:
     """(ok, detail): whether Chromium can actually launch here."""
     try:
-        from playwright.async_api import async_playwright
+        import playwright.async_api  # noqa: F401
     except ImportError:
         return False, "The playwright package is missing. Run: pip install playwright"
     try:
-        async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=True)
-            version = browser.version
-            await browser.close()
-            return True, f"Chromium {version}"
+        async with chromium(headless=True) as browser:
+            return True, f"Chromium {browser.version}"
     except Exception as exc:
         return False, browser_problem(str(exc)) or f"Chromium failed to start: {str(exc).splitlines()[0][:200]}"

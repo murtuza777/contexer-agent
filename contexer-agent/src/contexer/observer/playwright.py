@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from contexer.browser.launch import chromium
 from contexer.observer.models import BrowserObservation
 
 if TYPE_CHECKING:
@@ -110,130 +111,125 @@ class PlaywrightObserver:
     ) -> BrowserObservation:
         """Navigate to URL and capture runtime page state, errors, and DOM."""
         from playwright.async_api import Error as PlaywrightError
-        from playwright.async_api import async_playwright
 
         console_errors: list[str] = []
         console_warnings: list[str] = []
         page_errors: list[str] = []
 
         try:
-            async with async_playwright() as p:
-                browser = await p.chromium.launch(headless=self.headless)
+            async with chromium(self.headless) as browser:
+                context = await browser.new_context(
+                    viewport={"width": 1280, "height": 800},
+                    ignore_https_errors=True,
+                    storage_state=cast(Any, storage_state),
+                )
+                page = await context.new_page()
+
+                page.on("console", lambda msg: record_console_error(msg, console_errors))
+                page.on(
+                    "console",
+                    lambda msg: console_warnings.append(f"[warning] {msg.text}")
+                    if msg.type == "warning"
+                    else None,
+                )
+                page.on(
+                    "pageerror",
+                    lambda exc: page_errors.append(str(exc)),
+                )
+
+                response = await page.goto(
+                    url,
+                    timeout=int(timeout * 1000),
+                    wait_until="domcontentloaded",
+                )
+                # Brief settling wait
+                await page.wait_for_timeout(500)
+
+                status_code = response.status if response else None
+                page_title = await page.title()
+
+                # Extract visible text from body
                 try:
-                    context = await browser.new_context(
-                        viewport={"width": 1280, "height": 800},
-                        ignore_https_errors=True,
-                        storage_state=cast(Any, storage_state),
-                    )
-                    page = await context.new_page()
+                    visible_text = await page.inner_text("body", timeout=2000)
+                except Exception:
+                    visible_text = ""
 
-                    page.on("console", lambda msg: record_console_error(msg, console_errors))
-                    page.on(
-                        "console",
-                        lambda msg: console_warnings.append(f"[warning] {msg.text}")
-                        if msg.type == "warning"
-                        else None,
-                    )
-                    page.on(
-                        "pageerror",
-                        lambda exc: page_errors.append(str(exc)),
-                    )
+                # Extract HTML
+                try:
+                    html = await page.content()
+                except Exception:
+                    html = ""
 
-                    response = await page.goto(
-                        url,
-                        timeout=int(timeout * 1000),
-                        wait_until="domcontentloaded",
-                    )
-                    # Brief settling wait
-                    await page.wait_for_timeout(500)
+                # Extract interactive elements (buttons, links, inputs, forms)
+                interactive_elements: list[str] = []
+                try:
+                    extracted_els = await page.evaluate("""() => {
+                        const elements = [];
+                        document.querySelectorAll('button, a, input, select, textarea, form, [role="button"]').forEach(el => {
+                            const text = (el.innerText || el.value || el.placeholder || el.getAttribute('aria-label') || '').trim();
+                            const tag = el.tagName.toLowerCase();
+                            const id = el.id ? `#${el.id}` : '';
+                            const type = el.type ? `[type="${el.type}"]` : '';
+                            if (text || id || tag === 'input' || tag === 'button') {
+                                elements.push(`${tag}${type}${id}: "${text.slice(0, 60)}"`);
+                            }
+                        });
+                        return elements.slice(0, 40);
+                    }""")
+                    if isinstance(extracted_els, list):
+                        interactive_elements = [str(item) for item in extracted_els]
+                except Exception as e:
+                    logger.debug("Failed to extract interactive elements: %s", e)
 
-                    status_code = response.status if response else None
-                    page_title = await page.title()
+                ui_snapshot = await capture_ui_snapshot(page)
 
-                    # Extract visible text from body
+                # Extract headings
+                headings: list[str] = []
+                try:
+                    extracted_headings = await page.evaluate("""() => {
+                        return Array.from(document.querySelectorAll('h1, h2, h3'))
+                            .map(h => `${h.tagName}: ${h.innerText.trim()}`)
+                            .filter(h => h.length > 4)
+                            .slice(0, 20);
+                    }""")
+                    if isinstance(extracted_headings, list):
+                        headings = [str(item) for item in extracted_headings]
+                except Exception as e:
+                    logger.debug("Failed to extract headings: %s", e)
+
+                # Capture screenshot
+                shot_path_str: str | None = None
+                shot_b64: str | None = None
+                if screenshot:
                     try:
-                        visible_text = await page.inner_text("body", timeout=2000)
-                    except Exception:
-                        visible_text = ""
+                        shot_bytes = await page.screenshot(type="png")
+                        shot_b64 = base64.b64encode(shot_bytes).decode("ascii")
 
-                    # Extract HTML
-                    try:
-                        html = await page.content()
-                    except Exception:
-                        html = ""
-
-                    # Extract interactive elements (buttons, links, inputs, forms)
-                    interactive_elements: list[str] = []
-                    try:
-                        extracted_els = await page.evaluate("""() => {
-                            const elements = [];
-                            document.querySelectorAll('button, a, input, select, textarea, form, [role="button"]').forEach(el => {
-                                const text = (el.innerText || el.value || el.placeholder || el.getAttribute('aria-label') || '').trim();
-                                const tag = el.tagName.toLowerCase();
-                                const id = el.id ? `#${el.id}` : '';
-                                const type = el.type ? `[type="${el.type}"]` : '';
-                                if (text || id || tag === 'input' || tag === 'button') {
-                                    elements.push(`${tag}${type}${id}: "${text.slice(0, 60)}"`);
-                                }
-                            });
-                            return elements.slice(0, 40);
-                        }""")
-                        if isinstance(extracted_els, list):
-                            interactive_elements = [str(item) for item in extracted_els]
+                        out_dir = Path(screenshot_dir) if screenshot_dir else Path(".contexer") / "screenshots"
+                        out_dir.mkdir(parents=True, exist_ok=True)
+                        file_name = f"observation_{time.strftime('%Y%m%d-%H%M%S')}_{time.monotonic_ns() % 1_000_000:06d}.png"
+                        save_path = out_dir / file_name
+                        save_path.write_bytes(shot_bytes)
+                        shot_path_str = str(save_path.resolve())
                     except Exception as e:
-                        logger.debug("Failed to extract interactive elements: %s", e)
+                        logger.debug("Screenshot capture skipped: %s", e)
 
-                    ui_snapshot = await capture_ui_snapshot(page)
-
-                    # Extract headings
-                    headings: list[str] = []
-                    try:
-                        extracted_headings = await page.evaluate("""() => {
-                            return Array.from(document.querySelectorAll('h1, h2, h3'))
-                                .map(h => `${h.tagName}: ${h.innerText.trim()}`)
-                                .filter(h => h.length > 4)
-                                .slice(0, 20);
-                        }""")
-                        if isinstance(extracted_headings, list):
-                            headings = [str(item) for item in extracted_headings]
-                    except Exception as e:
-                        logger.debug("Failed to extract headings: %s", e)
-
-                    # Capture screenshot
-                    shot_path_str: str | None = None
-                    shot_b64: str | None = None
-                    if screenshot:
-                        try:
-                            shot_bytes = await page.screenshot(type="png")
-                            shot_b64 = base64.b64encode(shot_bytes).decode("ascii")
-
-                            out_dir = Path(screenshot_dir) if screenshot_dir else Path(".contexer") / "screenshots"
-                            out_dir.mkdir(parents=True, exist_ok=True)
-                            file_name = f"observation_{time.strftime('%Y%m%d-%H%M%S')}_{time.monotonic_ns() % 1_000_000:06d}.png"
-                            save_path = out_dir / file_name
-                            save_path.write_bytes(shot_bytes)
-                            shot_path_str = str(save_path.resolve())
-                        except Exception as e:
-                            logger.debug("Screenshot capture skipped: %s", e)
-
-                    return BrowserObservation(
-                        url=url,
-                        page_title=page_title,
-                        visible_text=visible_text.strip(),
-                        html=html,
-                        console_errors=console_errors,
-                        console_warnings=console_warnings,
-                        page_errors=page_errors,
-                        interactive_elements=interactive_elements,
-                        ui_snapshot=ui_snapshot,
-                        headings=headings,
-                        status_code=status_code,
-                        screenshot_path=shot_path_str,
-                        screenshot_base64=shot_b64,
-                        success=True,
-                    )
-                finally:
-                    await browser.close()
+                return BrowserObservation(
+                    url=url,
+                    page_title=page_title,
+                    visible_text=visible_text.strip(),
+                    html=html,
+                    console_errors=console_errors,
+                    console_warnings=console_warnings,
+                    page_errors=page_errors,
+                    interactive_elements=interactive_elements,
+                    ui_snapshot=ui_snapshot,
+                    headings=headings,
+                    status_code=status_code,
+                    screenshot_path=shot_path_str,
+                    screenshot_base64=shot_b64,
+                    success=True,
+                )
 
         except PlaywrightError as exc:
             return BrowserObservation(
