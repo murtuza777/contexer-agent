@@ -338,6 +338,15 @@ class Expectation(BaseModel):
         return " and ".join(parts)
 
 
+_DATA_NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+DATA_NAME_RULE = "lower case letters, digits and dashes, at most 40 characters, such as no-reports"
+
+
+def valid_data_name(name: str) -> bool:
+    """Whether ``name`` can name starting data: in ``[app.data]`` of contexer.toml and in a check's ``"data"``."""
+    return len(name) <= 40 and _DATA_NAME.fullmatch(name) is not None
+
+
 class Check(BaseModel):
     """Steps to perform, then expectations that must all hold.
 
@@ -351,9 +360,23 @@ class Check(BaseModel):
     steps: list[Step] = Field(default_factory=list)
     expect: list[Expectation] = Field(min_length=1)
     login: bool | None = None
+    # The starting data this check runs from, by its name under ``[app.data]`` in contexer.toml. Its command
+    # runs before the check INSTEAD of ``[app] reset``, not after it: the named data is a whole starting
+    # state ("an account with no reports"), and a state that was "the default, then this" would depend on
+    # what the default leaves behind and cost two commands a check. A command that needs the default first
+    # can run it itself (``npm run db:reset && npm run db:empty``). ``None``: the default reset, as before.
+    data: str | None = None
+
+    @model_validator(mode="after")
+    def _data_is_a_name(self) -> Check:
+        if self.data is not None and not valid_data_name(self.data):
+            raise ValueError(f'"data" is the name of starting data the project defines: {DATA_NAME_RULE}')
+        return self
 
     def describe_lines(self) -> list[str]:
         lines = ["as:     signed-out visitor"] if self.login is False else []
+        if self.data is not None:
+            lines.append(f"data:   {self.data}")
         lines.extend(f"do:     {s.describe()}" for s in self.steps)
         lines.extend(f"expect: {e.describe()}" for e in self.expect)
         return lines

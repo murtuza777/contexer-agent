@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import urljoin, urlsplit
 
 from contexer import __version__
 from contexer.appserver import RunningApp
-from contexer.appserver.reset import reset_command, run_reset
+from contexer.appserver.reset import reset_command, run_reset, unknown_data
 from contexer.browser.tools import sign_in_secrets
 from contexer.config.project import (
     AuthSettings,
@@ -38,6 +38,12 @@ from contexer.workflow.inspector import RepositoryContext
 # on a cold start or a busy machine takes seconds; static files answer at once.
 DEV_SERVER_TIMEOUT_SCALE = 2.5
 DEV_SERVER_LOAD_TIMEOUT = 60.0
+
+
+class ResetBeforeEach(Protocol):
+    """Puts the app's data back: the default with no name, the named ``[app.data]`` with one. Answers why it failed."""
+
+    def __call__(self, data: str | None = None) -> Awaitable[str | None]: ...
 
 
 class _FromProject:
@@ -74,6 +80,8 @@ class VerificationSession:
         self.auth: AuthSettings | None = (config.auth if config else None) if isinstance(auth, _FromProject) else auth
         # [app] reset: run before every check so checks don't see each other's server-side data.
         self.reset: str | None = config.app.reset if config else None
+        # [app.data]: the starting data a check can name instead, each a command like the reset.
+        self.data: dict[str, str] = dict(config.app.data) if config else {}
         self._app_env: dict[str, str] = dict(config.app.env) if config else {}
         load_project_env(self.project_dir)  # [auth] secrets can live in the project's .env
         if self.auth is not None:
@@ -131,18 +139,44 @@ class VerificationSession:
             return ""
         return landed.path
 
-    def reset_before_each(self, app: RunningApp) -> Callable[[], Awaitable[str | None]] | None:
-        """The project's ``[app] reset`` as a callable to run before each check, or None when it has none."""
-        return self._reset_before_each(app) if self.reset else None
+    def reset_before_each(self, app: RunningApp) -> ResetBeforeEach | None:
+        """What puts the app's data back before each check, or None when the project has no such command.
 
-    def _reset_before_each(self, app: RunningApp) -> Callable[[], Awaitable[str | None]]:
-        assert self.reset is not None
-        command = reset_command(self.reset, app.url)
+        Called with nothing it runs ``[app] reset``; called with a name it runs that ``[app.data]`` command
+        instead. Every replay gets its data from here (``verify`` below, and the replays of ``contexer test``),
+        and the runner calls it with the name a check gives (``verification/runner.py: _put_data_back``).
+        """
+        if not self.reset and not self.data:
+            return None
 
-        async def reset() -> str | None:
-            return await asyncio.to_thread(run_reset, command, self.project_dir, self._app_env)
+        async def reset(data: str | None = None) -> str | None:
+            if data is None:
+                template = self.reset  # none: a project with only named data leaves the other checks as they were
+            elif data in self.data:
+                template = self.data[data]
+            else:
+                return unknown_data(data, self.data)
+            if not template:
+                return None
+            return await asyncio.to_thread(run_reset, reset_command(template, app.url), self.project_dir, self._app_env)
 
         return reset
+
+    def undefined_data(self, contracts: list[Contract]) -> str | None:
+        """Why ``contracts`` cannot be replayed here: a check starts from data this project does not define."""
+        missing = [
+            f'"{c.check.data}" (check {c.id} of {contract.id})'
+            for contract in contracts
+            for c in contract.criteria
+            if c.check is not None and c.check.data is not None and c.check.data not in self.data
+        ]
+        if not missing:
+            return None
+        defined = f"It defines: {', '.join(sorted(self.data))}" if self.data else "It defines no starting data"
+        return (
+            f"A check starts from data this project does not define: {', '.join(missing)}. {defined}. "
+            'Add the name with its command under [app.data] in contexer.toml, or change the check\'s "data".'
+        )
 
     async def compile(
         self,
@@ -168,6 +202,11 @@ class VerificationSession:
         require_approval: bool = True,
         judged_policy: JudgedPolicy = "advisory",
     ) -> RunResult:
+        # Decided from the two files alone, before the app is opened: no check of a run is replayed when one
+        # of them could only start from the wrong data.
+        undefined = self.undefined_data(contracts)
+        if undefined is not None:
+            return self.result(app, [], decide([], app_error=undefined), require_approval=require_approval)
         load = self.load or await self.observe(app)
         outcomes: list[ContractOutcome] = []
         app_error: str | None = None
@@ -191,12 +230,13 @@ class VerificationSession:
             app_error += "."
         else:
             state = await self.signed_in_state(app)
+            before_each = self.reset_before_each(app)
             for contract in contracts:
                 extra: dict[str, Any] = {"artifacts_dir": self.run.checks_dir(contract.id)}
                 if state is not None:
                     extra["storage_state"] = state
-                if self.reset:
-                    extra["before_each"] = self._reset_before_each(app)
+                if before_each is not None:
+                    extra["before_each"] = before_each
                 if app.kind == "dev":
                     extra["timeout_scale"] = DEV_SERVER_TIMEOUT_SCALE
                 verification = await self.verifier.verify(

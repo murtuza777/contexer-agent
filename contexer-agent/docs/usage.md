@@ -220,6 +220,28 @@ Three things real projects ran into:
   away from their sign-in page. A failed check says when the app moved the
   browser before the check did anything, and which of the two this is.
 
+## Checks that start from different data
+
+`[app] reset` puts the app's data back before every check, so every check
+starts from the same state. Use `[app.data]` when a page has a state the
+default data never shows, such as the sentence an account with no records
+gets:
+
+```toml
+[app]
+reset = "npx wrangler d1 execute DB --local --file tests/contexer/seed.sql"   # the default, as before
+
+[app.data]
+no-reports = "npx wrangler d1 execute DB --local --file tests/contexer/empty.sql"
+```
+
+A check that says `"data": "no-reports"` starts from that command instead of
+the reset; the checklist shows it as `data:   no-reports`. The agent that
+drafts checks is shown the names and uses them where a behaviour needs another
+state. A name the file does not define stops the replay with an error that
+lists the names it does define. `{url}` and `{port}` are filled in, as for
+`reset`.
+
 ## Ask the API as a visitor
 
 ```bash

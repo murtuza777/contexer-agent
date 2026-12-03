@@ -402,6 +402,22 @@ A shell command run before every check (120 s limit), with `{url}` and
 `{port}` filled in. Checks share the app's server, so data one check saves is
 there for the next; the reset puts it back. A failing reset blocks its check.
 
+`[app.data]` names more such commands (`no-reports = "npm run db:empty"`), and
+a check names one with `"data": "no-reports"` (`Check.data`). Its command runs
+before that check instead of the reset, not after it: named data is a whole
+starting state, and a command that needs the default first can run it itself.
+There is one seam: `VerificationSession.reset_before_each` returns a callable
+that takes the name, and `CheckRunner` calls it through `_put_data_back` before
+the first replay of a check and before the second replay of a failed one, so
+`run`, `verify`, `replay`, `test`, the MCP server and the stop hook all honour
+it. A contract that names data the project does not define is an error before
+any check runs (`VerificationSession.undefined_data`; `verify`, `replay` and
+the MCP replay say it before the app is started). The approval hash covers the
+field when it is set and is unchanged for a check without it.
+`starting_data` lists each name, its command and the files it names for the
+Intent agent, with at most 12,000 characters of file text over all of them,
+and a drafted check that names data the project lacks is sent back once.
+
 ### Process trees (`procutil.py`)
 
 - **Windows**: the child starts `CREATE_SUSPENDED` (plus
@@ -1963,6 +1979,7 @@ and prints the fix under each problem.
 | `[app] install` | `true` | Install dependencies from the lockfile when missing or changed |
 | `[app] env` | `{}` | Extra environment for the app |
 | `[app] reset` | none | Command run before every check; `{url}`, `{port}` |
+| `[app.data] <name>` | none | Command run instead of the reset before a check that says `"data": "<name>"`; `{url}`, `{port}`. Names: lower case letters, digits, dashes |
 | `[auth] url` | `/` | Where sign-in starts |
 | `[auth] steps`, `expect` | — | Sign-in steps and proof, in the check language |
 | `[compiler] provider`, `model` | from setup / keys | Drafting model; any catalog id |

@@ -233,6 +233,9 @@ async def run_verification(
         console.print(f"  [dim]{escape(message)}[/]")
 
     try:
+        undefined = session.undefined_data(contracts)
+        if undefined is not None:  # known from the contracts and contexer.toml: said before the app is started
+            raise AppStartError(undefined)
         with open_app(project, url, log_path=run.server_log, on_status=status) as app:
             term.fields(console, [("App", f"{escape(app.url)} [dim]({app.kind})[/]")])
             with console.status("[dim]Loading the app...[/dim]"):
