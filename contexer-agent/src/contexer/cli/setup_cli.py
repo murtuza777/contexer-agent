@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 import typer
 from rich.console import Console
@@ -27,9 +28,11 @@ from contexer.llm.base import LLMProvider
 from contexer.llm.capabilities import ModelCapabilities, model_capabilities, save_measurement
 from contexer.llm.catalog import PROVIDERS, ProviderSpec, is_azure, normalize_endpoint, provider_spec
 from contexer.llm.chat import ModelChoice, ToolCallingError, chat_model_from, check_tool_calling, clean_error
-from contexer.llm.discovery import DiscoveryError, ModelInfo, check_key, list_models, try_model
+from contexer.llm.discovery import DiscoveryError, ModelInfo, ProviderUnreachable, check_key, list_models, try_model
 
 AGENT_BINARIES = {"claude-code": "claude", "codex": "codex", "opencode": "opencode"}
+# Between the key check that got no answer and the one more try setup makes by itself (DX-10).
+RETRY_PAUSE_SECONDS = 1.5
 _SUGGESTIONS = 12
 
 
@@ -77,12 +80,7 @@ def setup(
             raise typer.Exit(code=1) from exc
         console.print(f"[green]✓[/] `{spec.cli}` is installed. Contexer will call it with its tools off; it uses the login it already has.")
     elif api_key or not spec.local:
-        with console.status(f"[dim]Checking the key with {spec.label}...[/]"):
-            try:
-                check_key(spec, api_key, url)
-            except DiscoveryError as exc:
-                console.print(f"[red]✗[/] {escape(str(exc))}")
-                raise typer.Exit(code=1) from exc
+        _check_key(console, spec, api_key, url, ask=not yes)
         console.print(f"[green]✓[/] {escape(spec.label)} accepted the key")
     # A key the provider accepted is kept from here on, so a model that fails does not cost typing it again.
     keep_key = bool(pasted and api_key)
@@ -270,6 +268,34 @@ def _choose_provider(console: Console, provider: str | None, yes: bool) -> Provi
     if answer.isdigit() and 1 <= int(answer) <= len(PROVIDERS):
         return PROVIDERS[int(answer) - 1]
     return provider_spec(answer)
+
+
+def _check_key(console: Console, spec: ProviderSpec, api_key: str | None, url: str, ask: bool) -> None:
+    """Check the key with the provider, or exit with code 1.
+
+    A provider that cannot be reached is tried once more by itself: one dropped connection is common and says
+    nothing about the key. If it still cannot be reached, a person at the prompt is asked whether to try again,
+    so the provider, the address and the key are not typed a second time. A key the provider refuses is never
+    retried.
+    """
+    while True:
+        failure: DiscoveryError | None = None
+        for attempt in (1, 2):
+            with console.status(f"[dim]Checking the key with {spec.label}...[/]"):
+                try:
+                    check_key(spec, api_key, url)
+                    return
+                except ProviderUnreachable as exc:
+                    failure = exc
+                    if attempt == 1:
+                        time.sleep(RETRY_PAUSE_SECONDS)
+                except DiscoveryError as exc:
+                    console.print(f"[red]✗[/] {escape(str(exc))}")
+                    raise typer.Exit(code=1) from exc
+        console.print(f"[red]✗[/] {escape(str(failure))}")
+        if not ask or not typer.confirm("Try again?", default=True):
+            console.print("[dim]Nothing was saved. The provider could not be reached; your key was not refused.[/]")
+            raise typer.Exit(code=1) from failure
 
 
 def _choose_key(console: Console, spec: ProviderSpec, key: str | None, yes: bool) -> tuple[str | None, bool]:

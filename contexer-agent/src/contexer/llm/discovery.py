@@ -21,6 +21,10 @@ class DiscoveryError(Exception):
     """The provider could not be reached, or refused the key."""
 
 
+class ProviderUnreachable(DiscoveryError):
+    """No answer came back at all (a dropped connection, a timeout, no network): asking again may work."""
+
+
 @dataclass
 class ModelInfo:
     id: str
@@ -47,7 +51,7 @@ def _get(url: str, spec: ProviderSpec, api_key: str | None, transport: httpx.Bas
         with httpx.Client(timeout=30, transport=transport) as client:
             response = client.get(url, headers=_headers(spec, api_key))
     except httpx.HTTPError as exc:
-        raise DiscoveryError(f"could not reach {spec.label} at {url}: {exc}") from exc
+        raise ProviderUnreachable(f"could not reach {spec.label} at {url}: {exc}") from exc
     if response.status_code in (401, 403):
         raise DiscoveryError(f"{spec.label} rejected the key (HTTP {response.status_code}). Check it at {spec.keys_url or url}.")
     if response.status_code >= 400:
@@ -82,6 +86,8 @@ def list_models(
         root = normalize_endpoint(root)
         try:
             return _azure_deployments(root, spec, api_key, transport)
+        except ProviderUnreachable:
+            raise  # a dropped connection is not "this resource names no deployments"
         except DiscoveryError:
             _get(f"{root}/models", spec, api_key, transport)  # still says whether the key is good
             return []

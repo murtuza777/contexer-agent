@@ -175,6 +175,106 @@ def test_setup_saves_no_key_the_provider_rejects(offline_provider: dict[str, Any
     assert load_credentials() == {}
 
 
+def _unreachable(monkeypatch: pytest.MonkeyPatch, drops: int, error: Exception | None = None) -> list[str]:
+    """The key check fails ``drops`` times before it answers. Returns the list each try is recorded in."""
+    from contexer.cli import setup_cli
+    from contexer.llm.discovery import ProviderUnreachable
+
+    tries: list[str] = []
+
+    def check(spec: Any, key: Any, url: Any) -> None:
+        tries.append(key)
+        if len(tries) <= drops:
+            raise error or ProviderUnreachable("could not reach Groq at https://api.groq.com/openai/v1/models: Server disconnected")
+
+    monkeypatch.setattr(setup_cli, "check_key", check)
+    monkeypatch.setattr(setup_cli, "RETRY_PAUSE_SECONDS", 0.0)
+    return tries
+
+
+def test_setup_tries_once_more_when_the_provider_cannot_be_reached(
+    offline_provider: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One dropped connection at the key step is not the end of setup, and nothing is asked twice (DX-10)."""
+    tries = _unreachable(monkeypatch, drops=1)
+    # provider, key (hidden), model (suggested), agent
+    result = CliRunner().invoke(app, ["setup"], input="groq\ngsk_typed_key_000111\n\nopencode\n")
+    assert result.exit_code == 0, result.output
+    assert tries == ["gsk_typed_key_000111"] * 2
+    assert result.output.count("Paste your Groq API key") == 1 and "Try again" not in result.output
+    assert load_user_settings().model == "llama-x"
+
+
+def test_setup_offers_to_retry_when_the_provider_stays_unreachable(
+    offline_provider: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tries = _unreachable(monkeypatch, drops=2)
+    # provider, key (hidden), "Try again?" (yes is suggested), model (suggested), agent
+    result = CliRunner().invoke(app, ["setup"], input="groq\ngsk_typed_key_000111\n\n\nopencode\n")
+    shown = " ".join(result.output.split())
+    assert result.exit_code == 0, result.output
+    assert "could not reach Groq" in shown and "Try again" in shown
+    assert len(tries) == 3 and result.output.count("Paste your Groq API key") == 1
+    assert load_credentials() == {"GROQ_API_KEY": "gsk_typed_key_000111"}
+
+
+def test_setup_stops_when_the_person_does_not_want_to_retry(
+    offline_provider: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _unreachable(monkeypatch, drops=99)
+    result = CliRunner().invoke(app, ["setup"], input="groq\ngsk_typed_key_000111\nn\n")
+    shown = " ".join(result.output.split())
+    assert result.exit_code == 1
+    assert "Nothing was saved" in shown and "your key was not refused" in shown
+    assert load_credentials() == {} and load_user_settings().provider is None
+
+
+def test_setup_with_yes_exits_when_the_provider_cannot_be_reached(
+    offline_provider: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tries = _unreachable(monkeypatch, drops=99)
+    result = CliRunner().invoke(app, ["setup", "--provider", "groq", "--key", "gsk_x", "--model", "llama-x", "--yes"])
+    assert result.exit_code == 1 and "could not reach Groq" in " ".join(result.output.split())
+    assert len(tries) == 2 and "Try again" not in result.output  # one more try, then no question
+    assert load_credentials() == {}
+
+
+def test_setup_does_not_retry_a_key_the_provider_refuses(
+    offline_provider: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tries = _unreachable(monkeypatch, drops=99, error=DiscoveryError("Groq rejected the key (HTTP 401)."))
+    result = CliRunner().invoke(app, ["setup"], input="groq\ngsk_bad\n")
+    assert result.exit_code == 1 and "rejected the key" in result.output
+    assert len(tries) == 1 and "Try again" not in result.output
+    assert load_credentials() == {}
+
+
+def test_a_dropped_connection_is_told_apart_from_a_refused_key() -> None:
+    from contexer.llm.discovery import ProviderUnreachable
+
+    def drop(request: httpx.Request) -> httpx.Response:
+        raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+
+    with pytest.raises(ProviderUnreachable, match="could not reach Groq"):
+        check_key(provider_spec("groq"), "gsk_x", transport=httpx.MockTransport(drop))
+    with pytest.raises(DiscoveryError, match="rejected the key") as refused:
+        check_key(provider_spec("groq"), "gsk_x", transport=httpx.MockTransport(lambda request: httpx.Response(401)))
+    assert not isinstance(refused.value, ProviderUnreachable)
+
+
+def test_azure_does_not_report_no_deployments_when_the_connection_dropped() -> None:
+    """A dropped connection while listing deployments is not "you have no deployments" (DX-10)."""
+    from contexer.llm.discovery import ProviderUnreachable
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "/deployments" in request.url.path:
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+        return httpx.Response(200, json=AZURE_CATALOGUE)
+
+    with pytest.raises(ProviderUnreachable):
+        list_models(provider_spec("azure"), "key", AZURE_RESOURCE, transport=httpx.MockTransport(handler))
+
+
 def test_setup_asks_when_run_interactively(offline_provider: dict[str, Any]) -> None:
     # provider, key (hidden), model (suggested), agent
     result = CliRunner().invoke(app, ["setup"], input="groq\ngsk_typed_key_000111\n\nopencode\n")

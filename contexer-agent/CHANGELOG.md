@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-Milestone I, spending less on models: [the plan](docs/production/cost.md).
+## 0.9.0 — 2026-12-04
+
+Milestone I, spending less on models: [the plan](docs/production/cost.md). The field test of
+2026-12-02 on a real app, and a first setup from nothing on Azure on 2026-12-03.
 
 ### Added
 
@@ -132,6 +135,11 @@ Found in a field test on a real app with an open model:
   a model is still saved only after it answered.
 - The model question in `contexer setup` says what the model is for: Contexer's own work (drafting the
   checks, the tester and the reviewer). The coding agent is the question after it.
+- **`contexer setup` asks again when the provider cannot be reached.** One dropped connection at the
+  key step ended setup, and the provider, the address and the key had to be typed again. Setup now
+  tries once more by itself, and then asks "Try again?". With `--yes` it still exits with code 1. A
+  key the provider refuses is refused at once, as before. On Azure a dropped connection is no longer
+  reported as a resource with no deployments (`DX-10`).
 - **A step acts on the element with exactly the name the check gives.** A click on the button named
   "Upload" pressed "Cancel upload", which came first on the page, because a name is matched as a part
   of a name. An element whose name or text is exactly what the check says is now taken before one that
@@ -140,6 +148,13 @@ Found in a field test on a real app with an open model:
 - **Sign-in waits for a slow first page.** The `[auth]` flow's expectations now get at least 20 s. On a
   dev server that had not compiled yet, a sign-in that worked was judged failed after 2 s. A sign-in
   that really fails is reported up to 20 s later than before (`REL-17`).
+- **A stopped run no longer waits forever on its browser.** When a run ended while a check was still in
+  its browser, the process never exited: Playwright answers a cancelled call by waiting for its driver
+  again, and at that moment nothing is left to answer. Starting the browser now has a limit of 90 s
+  (a check then fails with "the browser did not start within 90 s"), closing it has a limit of 5 s,
+  the waiting calls are woken when everything is cancelled at once, and the browser's processes are
+  ended when a limit passes. This covers the checks, the sign-in, the access probe, `contexer doctor`
+  and the tester's browser (`REL-18`).
 - **A run no longer ends on a bare "Succeeded" when something did not finish.** A project command the
   review stopped at its time limit is now a high note, kept in `run.json` with its seconds and limit, and
   holds a pull request as a draft; it starts no repair turn. A coding turn stopped at its time limit is

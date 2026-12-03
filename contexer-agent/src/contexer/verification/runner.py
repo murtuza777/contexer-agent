@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urljoin, urlsplit
 
+from contexer.browser.launch import chromium, close_browser
 from contexer.observer.playwright import capture_ui_snapshot, record_console_error
 from contexer.verification.checks import (
     DIALOG_ACTIONS,
@@ -180,28 +181,23 @@ class CheckRunner:
             scaled.action_timeout *= timeout_scale
             scaled.expect_timeout *= timeout_scale
             return await scaled.run(url, checks, artifacts_dir, storage_state, before_each)
-        from playwright.async_api import async_playwright
 
         if artifacts_dir is not None:
             artifacts_dir.mkdir(parents=True, exist_ok=True)
         try:
-            async with async_playwright() as p:
-                browser = await p.chromium.launch(headless=self.headless)
-                try:
-                    results: list[CheckResult] = []
-                    for cid, check in checks:
-                        problem = await _put_data_back(before_each, check)
-                        if problem:
-                            results.append(CheckResult(criterion_id=cid, passed=False, failed_step=problem))
-                            continue
-                        result = await self._run_one(browser, url, cid, check, artifacts_dir, storage_state)
-                        # A check that could not start for want of a sign-in fails the same way every time.
-                        if not result.passed and self.replay_failed and not (check.login is True and storage_state is None):
-                            result = await self._replay(browser, url, cid, check, artifacts_dir, storage_state, before_each, result)
-                        results.append(result)
-                    return results
-                finally:
-                    await browser.close()
+            async with chromium(self.headless) as browser:
+                results: list[CheckResult] = []
+                for cid, check in checks:
+                    problem = await _put_data_back(before_each, check)
+                    if problem:
+                        results.append(CheckResult(criterion_id=cid, passed=False, failed_step=problem))
+                        continue
+                    result = await self._run_one(browser, url, cid, check, artifacts_dir, storage_state)
+                    # A check that could not start for want of a sign-in fails the same way every time.
+                    if not result.passed and self.replay_failed and not (check.login is True and storage_state is None):
+                        result = await self._replay(browser, url, cid, check, artifacts_dir, storage_state, before_each, result)
+                    results.append(result)
+                return results
         except Exception as exc:
             logger.warning("Browser unavailable for check execution: %s", exc)
             return [
@@ -246,38 +242,33 @@ class CheckRunner:
         expectations do not hold.
         """
         allow_secret_names(flow.secrets())  # the sign-in steps come from contexer.toml, which the person wrote
-        from playwright.async_api import async_playwright
 
-        async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=self.headless)
+        async with chromium(self.headless) as browser:
+            context = await browser.new_context(viewport={"width": 1280, "height": 800}, ignore_https_errors=True)
             try:
-                context = await browser.new_context(viewport={"width": 1280, "height": 800}, ignore_https_errors=True)
-                try:
-                    # A copy with more patience: the checks that follow wait as they always did.
-                    patient = copy.copy(self)
-                    patient.expect_timeout = max(self.expect_timeout, SIGN_IN_EXPECT_SECONDS)
-                    result, page = await patient._exercise(context, urljoin(base_url, path), "sign-in", flow, stay_on_app=False)
-                    if not result.passed:
-                        problem = [result.summary()]
-                        if page is not None:
-                            problem.append(f"the browser ended on {page.url}")
-                            alerts = await _alert_text(page)
-                            if alerts:
-                                problem.append(f'the page says "{alerts}"')
-                            if screenshot is not None:
-                                try:
-                                    screenshot.parent.mkdir(parents=True, exist_ok=True)
-                                    await page.screenshot(path=str(screenshot), type="jpeg", quality=70, timeout=5000)
-                                except Exception as exc:
-                                    logger.debug("Sign-in screenshot skipped: %s", exc)
-                        raise SignInError(redact("; ".join(problem), _typed_values(flow)))
-                    # Where the app put the person it just signed in: the page checks are drafted from.
-                    self.signed_in_url = page.url if page is not None else ""
-                    return cast(dict[str, Any], await context.storage_state())
-                finally:
-                    await context.close()
+                # A copy with more patience: the checks that follow wait as they always did.
+                patient = copy.copy(self)
+                patient.expect_timeout = max(self.expect_timeout, SIGN_IN_EXPECT_SECONDS)
+                result, page = await patient._exercise(context, urljoin(base_url, path), "sign-in", flow, stay_on_app=False)
+                if not result.passed:
+                    problem = [result.summary()]
+                    if page is not None:
+                        problem.append(f"the browser ended on {page.url}")
+                        alerts = await _alert_text(page)
+                        if alerts:
+                            problem.append(f'the page says "{alerts}"')
+                        if screenshot is not None:
+                            try:
+                                screenshot.parent.mkdir(parents=True, exist_ok=True)
+                                await page.screenshot(path=str(screenshot), type="jpeg", quality=70, timeout=5000)
+                            except Exception as exc:
+                                logger.debug("Sign-in screenshot skipped: %s", exc)
+                    raise SignInError(redact("; ".join(problem), _typed_values(flow)))
+                # Where the app put the person it just signed in: the page checks are drafted from.
+                self.signed_in_url = page.url if page is not None else ""
+                return cast(dict[str, Any], await context.storage_state())
             finally:
-                await browser.close()
+                await close_browser(context)  # bounded: a cancelled check must not wait on its page forever
 
     async def _run_one(
         self,
@@ -312,7 +303,7 @@ class CheckRunner:
                 await self._capture_evidence(context, page, result, artifacts_dir, tracing)
             return result
         finally:
-            await context.close()
+            await close_browser(context)  # bounded: a cancelled check must not wait on its page forever
 
     async def _capture_evidence(
         self,

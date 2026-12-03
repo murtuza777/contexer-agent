@@ -37,6 +37,7 @@ from urllib.parse import urljoin, urlparse
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from contexer.browser.launch import Guard, close_browser, start_chromium
 from contexer.browser.recorder import Recorder
 from contexer.observer.playwright import capture_ui_snapshot, record_console_error
 from contexer.verification.checks import (
@@ -59,9 +60,6 @@ if TYPE_CHECKING:
     from contexer.config.project import AuthSettings
 
 SCREENS_DIR = "screens"
-CLOSE_TIMEOUT_SECONDS = 5.0
-# After Ctrl+C the close cannot finish (see BrowserSession.close), so it is not waited for long.
-INTERRUPTED_CLOSE_TIMEOUT_SECONDS = 1.0
 _MAX_ERRORS_SHOWN = 15
 _IGNORED_REQUESTS = ("/favicon.ico",)
 
@@ -156,6 +154,7 @@ class BrowserSession:
         self._runner.action_timeout *= timeout_scale
         self._runner.expect_timeout *= timeout_scale
         self._playwright: Playwright | None = None
+        self._guard: Guard | None = None
         self._browser: Browser | None = None
         self._context: BrowserContext | None = None
         self._page: Page | None = None
@@ -176,9 +175,10 @@ class BrowserSession:
     async def start(self) -> None:
         from playwright.async_api import async_playwright
 
-        self._playwright = await async_playwright().start()
+        manager = async_playwright()
+        self._guard = Guard(manager)
         try:
-            self._browser = await self._playwright.chromium.launch(headless=self._runner.headless)
+            self._playwright, self._browser = await start_chromium(manager, self._runner.headless)
             await self._open_page(signed_in=self.storage_state is not None)
         except BaseException:
             await self.close()
@@ -188,33 +188,18 @@ class BrowserSession:
         """Close the page, the browser and Playwright. Safe to call twice, and it never hangs.
 
         On Ctrl+C asyncio cancels Playwright's own tasks together with ours, and a
-        close then waits for an answer that will not come. The wait is bounded and
-        the close is left behind; when the event loop ends, Playwright's driver
-        exits and takes Chromium with it.
+        close then waits for an answer that will not come. The wait is bounded, and
+        when it passes the driver's process tree is ended (`browser/launch.py`).
         """
         self.closed = True
-        closers = [c for c in (self._context, self._browser) if c is not None]
-        playwright = self._playwright
+        context, browser, playwright = self._context, self._browser, self._playwright
         self._page = self._context = self._browser = self._playwright = None
-
-        async def close_all() -> None:
-            for closer in closers:
-                try:
-                    await closer.close()
-                except Exception:
-                    pass
-            if playwright is not None:
-                try:
-                    await playwright.stop()
-                except Exception:
-                    pass
-
-        # Not wait_for: it cancels on timeout, and Playwright answers a cancel by waiting again.
-        closing = asyncio.ensure_future(close_all())
-        closing.add_done_callback(lambda task: task.cancelled() or task.exception())
-        task = asyncio.current_task()
-        interrupted = task is not None and task.cancelling() > 0
-        await asyncio.wait({closing}, timeout=INTERRUPTED_CLOSE_TIMEOUT_SECONDS if interrupted else CLOSE_TIMEOUT_SECONDS)
+        if self._guard is not None:
+            self._guard.release()
+            self._guard = None
+        if context is None and browser is None and playwright is None:
+            return
+        await close_browser(context, browser, playwright=playwright)
 
     async def _open_page(self, signed_in: bool) -> None:
         assert self._browser is not None

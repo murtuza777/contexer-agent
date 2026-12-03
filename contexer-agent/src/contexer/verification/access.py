@@ -24,6 +24,8 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
+from contexer.browser.launch import chromium, close_browser
+
 MAX_PAGES = 15
 MAX_READS = 40
 _SETTLE_MS = 1500
@@ -84,49 +86,43 @@ async def probe_signed_out(
     navigation_timeout: float = 15.0,
 ) -> AccessReport:
     """Probe the reads of ``pages`` (paths on the app) as a signed-out visitor. See the module docstring."""
-    from playwright.async_api import async_playwright
 
     report = AccessReport()
     wanted = _unique(pages)[:MAX_PAGES]
-    async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=headless)
+    async with chromium(headless) as browser:
+        member = await browser.new_context(storage_state=storage_state, ignore_https_errors=True)  # type: ignore[arg-type]
+        visitor = await browser.new_context(ignore_https_errors=True)
         try:
-            member = await browser.new_context(storage_state=storage_state, ignore_https_errors=True)  # type: ignore[arg-type]
-            visitor = await browser.new_context(ignore_https_errors=True)
-            try:
-                seen = await _reads(member, base_url, wanted, navigation_timeout)
-                report.pages, report.reads = len(wanted), len(seen)
-                open_to_all = await _reads(visitor, base_url, _unique(public_pages or []), navigation_timeout)
-                for address, (page_path, body) in list(seen.items())[:MAX_READS]:
-                    if address in open_to_all:
-                        report.public += 1
-                        continue
-                    theirs = _parsed(body)
-                    if theirs in _EMPTY:
-                        report.inconclusive += 1
-                        continue
-                    try:
-                        answer = await visitor.request.get(
-                            address, max_redirects=0, fail_on_status_code=False, timeout=navigation_timeout * 1000
-                        )
-                        status, kind, text = answer.status, answer.headers.get("content-type", ""), await answer.text()
-                    except Exception:  # noqa: BLE001 - the request could not be sent; nothing is known
-                        report.inconclusive += 1
-                        continue
-                    if not 200 <= status < 300:
-                        report.refused += 1
-                    elif "json" in kind and _parsed(text) == theirs:
-                        split = urlsplit(address)
-                        report.findings.append(
-                            AccessFinding("GET", split.path + (f"?{split.query}" if split.query else ""), status, page_path)
-                        )
-                    else:
-                        report.different += 1
-            finally:
-                await member.close()
-                await visitor.close()
+            seen = await _reads(member, base_url, wanted, navigation_timeout)
+            report.pages, report.reads = len(wanted), len(seen)
+            open_to_all = await _reads(visitor, base_url, _unique(public_pages or []), navigation_timeout)
+            for address, (page_path, body) in list(seen.items())[:MAX_READS]:
+                if address in open_to_all:
+                    report.public += 1
+                    continue
+                theirs = _parsed(body)
+                if theirs in _EMPTY:
+                    report.inconclusive += 1
+                    continue
+                try:
+                    answer = await visitor.request.get(
+                        address, max_redirects=0, fail_on_status_code=False, timeout=navigation_timeout * 1000
+                    )
+                    status, kind, text = answer.status, answer.headers.get("content-type", ""), await answer.text()
+                except Exception:  # noqa: BLE001 - the request could not be sent; nothing is known
+                    report.inconclusive += 1
+                    continue
+                if not 200 <= status < 300:
+                    report.refused += 1
+                elif "json" in kind and _parsed(text) == theirs:
+                    split = urlsplit(address)
+                    report.findings.append(
+                        AccessFinding("GET", split.path + (f"?{split.query}" if split.query else ""), status, page_path)
+                    )
+                else:
+                    report.different += 1
         finally:
-            await browser.close()
+            await close_browser(member, visitor)
     return report
 
 
@@ -166,7 +162,7 @@ async def _reads(context: Any, base_url: str, paths: list[str], navigation_timeo
         except Exception:  # noqa: BLE001 - a page that does not load is read as having made no reads
             pass
         finally:
-            await page.close()
+            await close_browser(page)
     return found
 
 
