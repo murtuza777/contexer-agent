@@ -117,6 +117,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         spec = stored or IntentSpec(id=ctx.intents.id_for(goal), goal=goal.strip())
         known = _saved_checks(existing) if existing is not None else ctx.intents.load_checks(spec.id)
         ctx.event("phase-quiet", "Redrafting the checks for your correction" if correction else "Drafting checks from the goal")
+        start_data, data_names = _start_data(ctx)
         result = await run_intent(
             goal,
             intent_model,
@@ -132,7 +133,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             origin=(existing.origin if existing is not None else "") or state.get("goal_origin", ""),
             sources=ctx.sources(state, ("issue",)),
             secrets=ctx.secrets(),
-            start_data=_start_data(ctx),
+            start_data=start_data,
+            data_names=data_names,
         )
         ctx.intents.save(result.spec)
         ctx.intents.save_checks(result.spec.id, result.checks)
@@ -989,12 +991,16 @@ async def _ui_snapshot(ctx: RunContext, goal: str = "") -> str:
     return "\n\n".join(part for part in parts if part.strip())
 
 
-def _start_data(ctx: RunContext) -> str:
-    """What ``[app] reset`` puts back before every check, for the Intent agent. Empty when nothing is configured."""
+def _start_data(ctx: RunContext) -> tuple[str, list[str]]:
+    """For the Intent agent: what ``[app] reset`` and ``[app.data]`` put back before a check, and the names a check may give.
+
+    Empty when nothing is configured.
+    """
     try:
-        return starting_data(ctx.project, load_project_config(ctx.project).app.reset)
+        settings = load_project_config(ctx.project).app
     except ProjectConfigError:
-        return ""
+        return "", []
+    return starting_data(ctx.project, settings.reset, settings.data), list(settings.data)
 
 
 def _stored_contract(ctx: RunContext, contract_id: str) -> Contract | None:

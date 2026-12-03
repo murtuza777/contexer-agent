@@ -71,6 +71,9 @@ Rules:
 - Checks share the app's server. If the app saves data through an API or database, records an earlier check created
   may still be listed: give the items a check creates unique names (include the criterion id) and assert on those
   names, not on an empty list or a total of saved records. Exact counts stay right for state kept in the page.
+- A check starts from the project's default data unless it names other starting data the project lists:
+  {"data": "no-reports", "steps": [...], "expect": [...]}. Use only a name you were given, and only for a behaviour
+  that needs that state. Never expect two states of one page (a filled list and its empty message) in one check.
 - A role locator's "name" is the accessible name: an aria-label wins over the visible text.
 - Verify behaviour by interacting, not just by presence: click "Add to cart", then expect the cart count text to change.
 - One behaviour per check. Keep expectations implementation-agnostic

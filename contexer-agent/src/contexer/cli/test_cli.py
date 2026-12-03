@@ -671,7 +671,8 @@ class _Job:
         summary = context.format_summary()
         known = set(spec.assumptions)
         written = list(spec.behaviours)
-        start_data = starting_data(self.project, self.session.reset)
+        start_data = starting_data(self.project, self.session.reset, self.session.data)
+        data_names = list(self.session.data)
         with self.console.status("[dim]Reading the goal...[/dim]"):
             first = await run_intent(
                 spec.goal,
@@ -711,6 +712,7 @@ class _Job:
                     secrets=self.credentials,
                     max_steps=self._cap("intent"),
                     start_data=start_data,
+                    data_names=data_names,
                 )
             self._spent("intent", second)
             # Asked once: whatever the agent would ask now is left for `--correct`.
