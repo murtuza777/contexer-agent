@@ -538,6 +538,7 @@ class _Job:
             report = await replay_findings(
                 tested.findings,
                 self.app.url,
+                runner=CheckRunner(project_root=self.project),
                 storage_state=self.state,
                 before_each=self.reset,
                 artifacts_dir=self.run_dir.path / "replay",
@@ -625,7 +626,7 @@ class _Job:
         """Replay the confirmed checks of the last run. No model is involved."""
         saved = [c for c in checks if c.source == "confirmed"]
         with self.console.status(f"[dim]Replaying {len(saved)} saved check(s) in a fresh browser...[/dim]"):
-            results = await CheckRunner().run(
+            results = await CheckRunner(project_root=self.project).run(
                 self.app.url,
                 [(c.id, c.check) for c in saved],
                 artifacts_dir=self.run_dir.path / "replay",

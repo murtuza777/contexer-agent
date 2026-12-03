@@ -68,6 +68,7 @@ class VerificationSession:
         self.run = run
         # No LLM by default: approved contracts replay without a model.
         self.verifier = verifier or Verifier(llm_provider=None)
+        self.verifier.runner.project_root = self.project_dir  # where an `upload` step may take a file from
         self.observer = observer or PlaywrightObserver()
         config = _project_config(self.project_dir)
         self.auth: AuthSettings | None = (config.auth if config else None) if isinstance(auth, _FromProject) else auth

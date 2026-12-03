@@ -50,6 +50,10 @@ Steps:
   {"action": "accept_dialog"}                answers OK to the browser dialog (confirm, alert) the NEXT step opens;
   {"action": "dismiss_dialog"}               answers Cancel. Put it before the step that opens it. A dialog no step
                                              answers is dismissed, so a delete behind "Are you sure?" does not happen.
+  {"action": "upload", "target": <locator of the file input, e.g. {"label": "Choose a file"}>, "value": "tests/fixtures/report.pdf"}
+                                             sets a file input. The value is the path, from the project root, of a file
+                                             that is already in the project: never invent a path. If the project has no
+                                             suitable file, say so in the criterion and leave the upload unchecked.
 
 Expectations (all must hold):
   {"kind": "visible", "target": L}     {"kind": "hidden", "target": L}
