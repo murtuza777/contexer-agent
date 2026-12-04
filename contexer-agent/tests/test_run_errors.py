@@ -90,6 +90,40 @@ def test_an_agent_that_does_not_exist_is_said_in_the_form(project: Path) -> None
     assert "no-such-agent" in _assert_form(result.output, "Not started", 2)
 
 
+def test_opencode_with_no_model_to_build_with_is_refused_before_anything_is_drafted_or_spent(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 181: such a run was sent OpenCode's free model and waited 15 minutes for nothing."""
+    from contexer.contract import ContractStore
+    from tests.opencode_models import nothing_chosen
+
+    nothing_chosen(monkeypatch, tmp_path)
+    monkeypatch.setenv("CONTEXER_LLM_PROVIDER", "ollama")  # Contexer's own model is on a provider OpenCode does not know
+    monkeypatch.setenv("CONTEXER_LLM_MODEL", "qwen3")
+    asked: list[str] = []
+    monkeypatch.setattr(run_cli, "compiler_llm", lambda *_a, **_k: asked.append("the drafting model"))
+    monkeypatch.setattr(run_cli, "crew_model", lambda *_a, **_k: asked.append("the model of Contexer's agents"))
+    before = [c.id for c in ContractStore(project).list()]
+
+    result = CliRunner().invoke(cli, ["run", "--dir", str(project), "--agent", "opencode", "Tasks can be added"])
+    assert result.exit_code == 2, result.output
+    out = _assert_form(result.output, "Not started", 2)
+    assert (
+        "Not started: OpenCode has no model to build with: none is named, and it has no provider for Contexer's own "
+        "(Ollama (local) · qwen3) Next: name one with --model provider/model or [agent] model in contexer.toml, or save "
+        "one with `contexer setup --agent opencode --agent-model provider/model`. Exit code 2."
+    ) in out
+    assert "nemotron" not in out  # the free model is not what happens instead
+    assert asked == []  # no model was built, so none was called
+    assert [c.id for c in ContractStore(project).list()] == before and not (project / ".contexer" / "runs").exists()
+
+    # A model that is named starts the run's own refusals again: this one is past the coding agent.
+    named = CliRunner().invoke(
+        cli, ["run", "--dir", str(project), "--agent", "opencode", "--model", "groq/llama-x", "--contract", "no-such-contract"]
+    )
+    assert "No contract 'no-such-contract'" in _assert_form(named.output, "Not started", 2)
+
+
 def test_a_project_another_run_is_working_in_is_said_in_the_form(project: Path, tmp_path: Path) -> None:
     from contexer.checkpoint import lock
 

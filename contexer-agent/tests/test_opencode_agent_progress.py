@@ -72,14 +72,28 @@ async def test_tool_calls_are_reported_once_each_while_the_turn_runs(tmp_path: P
     assert turn.tool_calls == 4
 
 
-def test_an_openrouter_key_picks_a_model_that_works_headless(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_openrouter_key_picks_a_model_that_works_headless(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from contexer.config.settings import DEFAULT_OPENROUTER_CODING_MODEL
+    from tests.opencode_models import AZURE_ROOT, nothing_chosen
 
-    for name in ("OPENCODE_MODEL_PROVIDER", "OPENCODE_MODEL_ID"):
-        monkeypatch.delenv(name, raising=False)
+    nothing_chosen(monkeypatch, tmp_path)
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    # The key alone: OpenRouter is Contexer's own provider too, and both use the model measured on it.
     agent = OpenCodeAgent(start_server=False)
     assert (agent.provider, agent.model_id) == ("openrouter", DEFAULT_OPENROUTER_CODING_MODEL)
+    assert agent.model_source == "contexer"
+    # Contexer's own model is on a provider OpenCode does not know: the key still gives it a model that answers.
+    monkeypatch.setenv("CONTEXER_LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("CONTEXER_LLM_MODEL", "qwen3")
+    beside = OpenCodeAgent(start_server=False)
+    assert (beside.provider, beside.model_id) == ("openrouter", DEFAULT_OPENROUTER_CODING_MODEL)
+    assert beside.model_source == "openrouter-key"
+    # A provider the person chose comes before a key that is merely there (issue 181: Azure was chosen).
+    monkeypatch.setenv("CONTEXER_LLM_PROVIDER", "azure")
+    monkeypatch.setenv("CONTEXER_LLM_MODEL", "gpt-5.4")
+    monkeypatch.setenv("CONTEXER_LLM_BASE_URL", AZURE_ROOT)
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "az-secret-key")
+    assert OpenCodeAgent(start_server=False).model == "azure/gpt-5.4"
 
     # An explicit choice always wins.
     assert OpenCodeAgent(model="openrouter/other/model:free", start_server=False).model_id == "other/model:free"

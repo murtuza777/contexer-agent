@@ -374,9 +374,17 @@ def _choose_agent(
     if spec.cli and name == spec.native_agent and not agent_model and model != spec.default_model:
         agent_model = model  # one model for both; the default is whatever the agent itself is set to
     if name == "opencode" and not agent_model:
+        # The rule a run uses when no coding model is saved (agents/opencode_model.py), so the two cannot disagree.
         agent_model = spec.opencode_model(model)
         if agent_model is None:
-            console.print(f"[yellow]![/] OpenCode has no {escape(spec.label)} provider; pass --agent-model provider/model.")
+            without = (
+                "it builds on a free model of your OpenRouter key"
+                if os.environ.get("OPENROUTER_API_KEY", "").strip()
+                else "`contexer run` will not start with OpenCode"
+            )
+            console.print(
+                f"[yellow]![/] OpenCode has no {escape(spec.label)} provider; pass --agent-model provider/model. Without one, {without}."
+            )
     return name, agent_model
 
 
