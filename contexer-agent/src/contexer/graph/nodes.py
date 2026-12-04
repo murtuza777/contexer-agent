@@ -375,6 +375,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 timeout=ctx.settings.turn_timeout,
                 budget_usd=remaining,
                 on_progress=told.watcher,
+                silence_timeout=ctx.settings.silence_timeout,
             )
         finally:
             quiet.cancel()

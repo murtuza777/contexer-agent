@@ -19,11 +19,11 @@ from typing import Any
 
 import httpx
 
-from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, tell
+from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, span, tell
 from contexer.agents.claude_code import agent_env
 from contexer.checkpoint.shadow import SECRET_FILES
 from contexer.opencode.adapter import OpenCodeAdapter
-from contexer.opencode.models import ExecutionStatus
+from contexer.opencode.models import ExecutionStatus, OpenCodeExecutionResult
 from contexer.procutil import ProcessTree, spawn_tree
 
 
@@ -75,9 +75,12 @@ class OpenCodeAgent(CodingAgentAdapter):
         timeout: float = 900.0,
         budget_usd: float | None = None,
         on_progress: ProgressFn | None = None,
+        silence_timeout: float = 0.0,
     ) -> AgentTurn:
         started = time.monotonic()
         tools = _ToolWatch(Path(workdir))
+        result: OpenCodeExecutionResult | None = None
+        quiet = 0.0
         try:
             adapter = self._ensure_server(Path(workdir))
             if session_id is None:
@@ -87,11 +90,32 @@ class OpenCodeAgent(CodingAgentAdapter):
                 await tools.poll(adapter, session_id, None, count=False)  # earlier turns' calls are not this turn's
             tell(on_progress, Progress("note", f"OpenCode session {session_id} working"))
             # The message endpoint answers only when the turn ends; report what the session gains as it happens.
-            watcher = asyncio.create_task(tools.follow(adapter, session_id, on_progress))
+            # The watcher ends on its own only when the session has gained nothing for `silence_timeout`.
+            tools.heard = time.monotonic()
+            send = asyncio.ensure_future(adapter.send_prompt(session_id=session_id, prompt=prompt, wait=True, timeout=timeout))
+            watcher = asyncio.create_task(tools.follow(adapter, session_id, on_progress, silence_timeout))
             try:
-                result = await adapter.send_prompt(session_id=session_id, prompt=prompt, wait=True, timeout=timeout)
+                await asyncio.wait({send, watcher}, return_when=asyncio.FIRST_COMPLETED)
+                if send.done() or watcher.exception() is not None:
+                    result = await send  # the answer is what counts, also when it came with the silence
+                else:
+                    quiet = watcher.result()
             finally:
                 watcher.cancel()
+                send.cancel()
+            if result is None:
+                # The model never answered, or stopped answering. Waiting out `timeout` would say no more.
+                await asyncio.wait({send}, timeout=5)  # the request is given up before the server is told
+                await _stop(adapter, session_id)
+                return AgentTurn(
+                    status="failed",
+                    session_id=session_id,
+                    error=_stopped_silent(f"{self.provider}/{self.model_id}", quiet, tools.error),
+                    duration_seconds=time.monotonic() - started,
+                    tool_calls=tools.count,
+                    tokens=tools.tokens,
+                    files_touched=sorted(tools.edited),
+                )
             await tools.poll(adapter, session_id, on_progress)  # the calls made since the last poll
         except asyncio.CancelledError:
             # Ctrl+C: the server would carry on with the turn, editing files after Contexer stopped.
@@ -115,18 +139,16 @@ class OpenCodeAgent(CodingAgentAdapter):
             ExecutionStatus.ABORTED: "cancelled",
         }.get(result.status, "failed")
         timed_out = bool(result.error and "timed out" in result.error)
+        error = result.error
         if timed_out:
-            # The server keeps working after we stop waiting; left alone it would edit files while
-            # Contexer checks them, or during the next repair turn.
-            try:
-                await adapter.abort(session_id)
-            except Exception:
-                pass
+            await _stop(adapter, session_id)
+            if tools.error:  # not a bare timeout when the server said why nothing came
+                error = f"{error} OpenCode reported: {tools.error}."
         return AgentTurn(
             status="timeout" if timed_out else status,  # type: ignore[arg-type]
             session_id=session_id,
             summary=result.response_text[:4000],
-            error=result.error,
+            error=error,
             duration_seconds=time.monotonic() - started,
             tool_calls=tools.count,
             tokens=tools.tokens,
@@ -280,26 +302,68 @@ class _ToolWatch:
         # Every token of this turn's model calls so far. None: the server has not said any yet.
         self.tokens: int | None = None
         self._seen: set[str] = set()
-        # Parts the session held before this turn: an earlier turn's, never this one's.
+        # Parts and messages the session held before this turn: an earlier turn's, never this one's.
         self._earlier: set[str] = set()
-        self._edited: set[str] = set()
+        # The files this turn's edit tools were given, as paths in the project.
+        self.edited: set[str] = set()
         # What the agent has begun and not finished, as it was last passed on; "" when nothing is.
         self._begun = ""
+        # When the session last gained anything from the agent (time.monotonic), and what it held then.
+        self.heard = time.monotonic()
+        self._held: tuple[Any, ...] = ()
+        # What the server said went wrong: the error on this turn's message, and the provider's answer
+        # while it retries a call. The second is forgotten once the agent is heard from again: a rate
+        # limit the model got past is not why a turn ended later.
+        self._failed = ""
+        self._retrying = ""
 
-    async def follow(self, adapter: OpenCodeAdapter, session_id: str, on_progress: ProgressFn | None) -> None:
+    @property
+    def error(self) -> str:
+        """What the server last said went wrong, for the error of a turn that ends at a limit; "" when nothing."""
+        return self._failed or self._retrying
+
+    async def follow(
+        self, adapter: OpenCodeAdapter, session_id: str, on_progress: ProgressFn | None, silence: float = 0.0
+    ) -> float:
+        """Look at the session every ``interval`` seconds, until cancelled.
+
+        Returns on its own only for a silence, with its length: ``silence`` is set, the session has gained
+        nothing from the agent for that long, and nothing the agent began is unfinished. A command that
+        runs for ten minutes is a running tool call, and a model that is writing a long file is a tool
+        call whose input has begun: neither is silent.
+        """
         while True:
             await asyncio.sleep(self.interval)
             try:
                 await self.poll(adapter, session_id, on_progress)
             except Exception:  # progress is best effort; the turn's own result is what counts
-                continue
+                continue  # and a look that failed says nothing about a silence
+            await self._ask_what_is_wrong(adapter, session_id)
+            quiet = time.monotonic() - self.heard
+            if silence > 0 and not self._begun and quiet >= silence:
+                return quiet
+
+    async def _ask_what_is_wrong(self, adapter: OpenCodeAdapter, session_id: str) -> None:
+        """Keep the provider's answer while the server retries a call (a rate limit, an overload), for the turn's error."""
+        try:
+            status = await adapter.get_status(session_id)
+        except Exception:  # a server that does not say: the reason is a detail of the error, the turn goes on
+            return
+        if status is not None and status.type == ExecutionStatus.RETRY and status.message:
+            said = status.message.strip().rstrip(".")
+            self._retrying = f"{said} (retry {status.attempt})" if status.attempt else said
 
     async def poll(
         self, adapter: OpenCodeAdapter, session_id: str, on_progress: ProgressFn | None, count: bool = True
     ) -> None:
         running = writing_call = writing_message = thinking = False
         tokens = self.tokens
+        held: list[Any] = []
         for message in await adapter.get_messages(session_id):
+            if not count:
+                self._earlier.add(message.info.id)
+            elif message.info.id not in self._earlier and message.info.role == "assistant" and message.info.error:
+                self._failed = _error_text(message.info.error) or self._failed
             for index, part in enumerate(message.parts):
                 key = part.id or part.callID or f"{message.info.id}:{index}"
                 if not count:
@@ -309,6 +373,7 @@ class _ToolWatch:
                     continue  # an earlier turn's, or the prompt itself
                 status = (part.state or {}).get("status")
                 unfinished = bool(part.time and part.time.get("start") and not part.time.get("end"))
+                held.append((key, status, len(part.text or ""), unfinished))
                 if part.type == "tool":
                     running = running or status == "running"
                     writing_call = writing_call or status == "pending"
@@ -326,6 +391,10 @@ class _ToolWatch:
                 elif part.type == "step-finish" and part.tokens and key not in self._seen:
                     self._seen.add(key)
                     self.tokens = (self.tokens or 0) + _step_tokens(part.tokens)
+        if tuple(held) != self._held:  # a new part, a call that went on, text that grew, a part that ended
+            self._held = tuple(held)
+            self.heard = time.monotonic()
+            self._retrying = ""
         begun = (
             "tool" if running
             else "Writing a tool call" if writing_call
@@ -350,9 +419,37 @@ class _ToolWatch:
             pass
         target = target[:100]
         if tool in _EDIT_TOOLS and target:
-            self._edited.add(target)
-        files = len(self._edited) or None
+            self.edited.add(target)
+        files = len(self.edited) or None
         return Progress("tool", f"{tool} {target}".strip(), tool=tool, target=target, running=running, files=files)
+
+
+async def _stop(adapter: OpenCodeAdapter, session_id: str) -> None:
+    """Tell the server to end the turn. It keeps working after we stop waiting; left alone it would edit
+    files while Contexer checks them, or during the next repair turn."""
+    try:
+        await adapter.abort(session_id)
+    except Exception:
+        pass
+
+
+def _stopped_silent(model: str, seconds: float, reported: str) -> str:
+    """Why a turn was ended for silence: who, how long, and what to try. ``reported`` is what the server said went wrong."""
+    said = f"{model} sent nothing for {span(seconds)}, so the turn was stopped."
+    if reported:
+        return f"{said} OpenCode reported: {reported}. Try another model with --model, or run `contexer setup`."
+    return f"{said} The model may be rate-limited or not available: try another with --model, or run `contexer setup`."
+
+
+def _error_text(error: dict[str, Any]) -> str:
+    """A message's error as the server holds it (``{"name", "data": {"message"}}``), in one line; "" for an abort."""
+    name = str(error.get("name") or "")
+    data = error.get("data")
+    detail = str(data.get("message") or "") if isinstance(data, dict) else ""
+    if "abort" in name.lower() or "aborted" in detail.lower():
+        return ""  # Contexer's own stop, not a reason
+    text = f"{name}: {detail}" if name and detail else name or detail
+    return " ".join(text.split()).rstrip(".")[:300]
 
 
 def _step_tokens(tokens: dict[str, Any]) -> int:

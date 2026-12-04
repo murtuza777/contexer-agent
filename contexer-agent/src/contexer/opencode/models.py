@@ -49,6 +49,9 @@ class OpenCodeSessionStatus(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     type: ExecutionStatus = ExecutionStatus.UNKNOWN
+    # With `retry`: which try this is, and what the provider answered the last one (a rate limit, an overload).
+    attempt: int | None = None
+    message: str | None = None
 
 
 class OpenCodeDiffItem(BaseModel):

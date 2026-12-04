@@ -272,6 +272,7 @@ def build(
             max_repair_rounds=repair_rounds,
             budget_usd=budget if budget is not None else config.agent.budget_usd,
             turn_timeout=config.agent.turn_timeout,
+            silence_timeout=config.agent.silence_timeout,
             command_timeout=config.review.command_timeout,
             judged_policy=config.gate.judged,
             agent_steps={name: cap for name in RUN_AGENTS if (cap := config.agents.for_agent(name).max_steps)},

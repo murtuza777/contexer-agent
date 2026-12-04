@@ -10,6 +10,10 @@
   own file hashing and snapshot diff are the ones it relies on.
 * Contexer runs the user's own, unmodified ``claude`` binary with whatever
   login it already has. It never reads or handles credentials.
+* A turn is not ended early for silence (``silence_timeout``). The stream has
+  whole messages, not the model's words as they come: a model that is writing
+  a long file sends nothing for minutes, the same as one that is gone. The
+  run shows the silence, and ``timeout`` ends the turn.
 """
 
 from __future__ import annotations
@@ -122,7 +126,10 @@ class ClaudeCodeAgent(CodingAgentAdapter):
         timeout: float = 900.0,
         budget_usd: float | None = None,
         on_progress: ProgressFn | None = None,
+        silence_timeout: float = 0.0,
     ) -> AgentTurn:
+        # silence_timeout is accepted for the interface and not acted on (see the module's text): only
+        # `timeout` ends a turn here.
         try:
             return await asyncio.to_thread(
                 self._run_blocking, Path(workdir), prompt, session_id, timeout, budget_usd, on_progress

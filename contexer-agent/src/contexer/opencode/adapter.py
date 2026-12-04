@@ -18,6 +18,7 @@ from contexer.opencode.models import (
     OpenCodeHealth,
     OpenCodeMessage,
     OpenCodeSession,
+    OpenCodeSessionStatus,
 )
 
 logger = logging.getLogger(__name__)
@@ -292,6 +293,10 @@ class OpenCodeAdapter(CodingAgent):
     async def get_diff(self, session_id: str) -> list[OpenCodeDiffItem]:
         """Retrieve Git diffs from OpenCode."""
         return await self.client.get_diff(session_id)
+
+    async def get_status(self, session_id: str) -> OpenCodeSessionStatus | None:
+        """What the server says the session is doing: busy, or retrying a call with the provider's error. None when idle."""
+        return (await self.client.get_status()).get(session_id)
 
     async def abort(self, session_id: str) -> bool:
         """Send abort signal to the OpenCode session."""

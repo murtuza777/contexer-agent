@@ -34,6 +34,9 @@ class RunSettings(BaseModel):
     max_repair_rounds: int = 2
     budget_usd: float | None = None
     turn_timeout: float = 900.0
+    # Seconds a turn may go with nothing from the coding agent before it is ended early
+    # ([agent] silence_timeout); 0: only turn_timeout ends a turn.
+    silence_timeout: float = 240.0
     wall_clock: float = 3600.0
     judged_policy: JudgedPolicy = "advisory"
     replay_others: bool = True

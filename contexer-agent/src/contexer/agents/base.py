@@ -128,8 +128,15 @@ class CodingAgentAdapter(ABC):
         timeout: float = 900.0,
         budget_usd: float | None = None,
         on_progress: ProgressFn | None = None,
+        silence_timeout: float = 0.0,
     ) -> AgentTurn:
-        """Run ``prompt``; continue ``session_id`` if given, else start fresh."""
+        """Run ``prompt``; continue ``session_id`` if given, else start fresh.
+
+        ``timeout`` ends a turn however busy the agent is. ``silence_timeout`` is for a turn in which the
+        agent sends nothing at all: after that many seconds with no sign of it the turn may be ended early,
+        with an error that names the model and the time (0: never). An adapter acts on it only where it can
+        tell a silent model from an agent inside a long command; one that cannot leaves the turn to ``timeout``.
+        """
 
     def describe(self) -> str:
         return self.name

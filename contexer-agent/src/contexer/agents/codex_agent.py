@@ -15,6 +15,10 @@
   it; the repair-round and wall-clock limits still bound a run.
 * Contexer runs the user's own ``codex`` with whatever login it has
   (``codex login`` or ``CODEX_API_KEY``). It never handles credentials.
+* A turn is not ended early for silence (``silence_timeout``). Between two
+  items nothing arrives while the model reasons or writes a long change, the
+  same as when it is gone, and Codex reconnects on its own for a while. The
+  run shows the silence, and ``timeout`` ends the turn.
 """
 
 from __future__ import annotations
@@ -89,8 +93,10 @@ class CodexAgent(CodingAgentAdapter):
         timeout: float = 900.0,
         budget_usd: float | None = None,
         on_progress: ProgressFn | None = None,
+        silence_timeout: float = 0.0,
     ) -> AgentTurn:
         # budget_usd is accepted for the interface; Codex reports no cost to enforce it with.
+        # silence_timeout too, and is not acted on (see the module's text): only `timeout` ends a turn here.
         try:
             return await asyncio.to_thread(self._run_blocking, Path(workdir), prompt, session_id, timeout, on_progress)
         except asyncio.CancelledError:

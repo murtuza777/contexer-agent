@@ -496,6 +496,7 @@ model adds, and waiting, stopping and resuming, follow under
 | `max_repair_rounds` | 2 | `--rounds`, `[agent] max_repair_rounds` |
 | `budget_usd` | none | `--budget`, `[agent] budget_usd` |
 | `turn_timeout` | 900 s | `[agent] turn_timeout` |
+| `silence_timeout` | 240 s | `[agent] silence_timeout` (0 turns it off; acted on by OpenCode only) |
 | `escalate_after` | 2, or rounds − 1 when that is less | `[agent] escalate_after` (used only with `[agent] escalate_model`) |
 | `command_timeout` | 600 s | `[review] command_timeout` (each of the project's own commands in the review) |
 | `wall_clock` | 3600 s | — |
@@ -1080,7 +1081,7 @@ plugin), and the instructions (a skill at `.claude/skills/contexer/SKILL.md`,
 or a block in `AGENTS.md` that starts with a marker so it is added once).
 
 `agents/base.py: CodingAgentAdapter.run_turn(workdir, prompt, *, session_id,
-timeout, budget_usd, on_progress) -> AgentTurn` with `status`
+timeout, budget_usd, on_progress, silence_timeout) -> AgentTurn` with `status`
 (`completed`, `failed`, `timeout`, `budget_exceeded`, `cancelled`),
 `session_id`, `summary`, `error`, `cost_usd`, `duration_seconds`,
 `num_turns`, `tool_calls`, `tokens` (every token of the turn's model calls,
@@ -1107,11 +1108,44 @@ never zero). What each adapter can say:
 No adapter reports cost before its turn ends. The run turns this into
 events (`graph/turn_events.py`, below under the run view).
 
+**A turn in which the agent sends nothing** (`run_turn(silence_timeout=)`,
+from `[agent] silence_timeout`, 240 s; 0 turns it off). `turn_timeout` ends
+a turn however busy the agent is. This one is for a model that never
+answers: seen on 2026-12-05, a session that received nothing for 904 s and
+ended "Execution timed out after 900.0 seconds" with no word about the
+model. The limit is handed to every adapter, and an adapter acts on it only
+where it can tell a silent model from an agent at work:
+
+- **OpenCode** ends the turn when the session has gained nothing from the
+  agent for that long (no new part, no tool call that went on, no text) and
+  nothing the agent began is unfinished (`_ToolWatch.follow`). A running
+  tool call is not silence, however long the command takes; nor is a
+  thought, a message or a tool call's input that has begun, because the
+  server does not store the words in between. The session is aborted and
+  the turn is `failed` with: "opencode/<model> sent nothing for 4m 00s, so
+  the turn was stopped. The model may be rate-limited or not available: try
+  another with --model, or run `contexer setup`." When the server said what
+  is wrong, that takes the place of the guess ("OpenCode reported: Too Many
+  Requests (retry 6)"): the provider's answer while the server retries a
+  call (`GET /session/status`, type `retry`), or the error on the turn's
+  message. The same text is added to a turn that reaches `turn_timeout`.
+  A turn that changed nothing ends the run `agent_error` with that sentence
+  as its reason; one that changed files is checked like any failed turn.
+  What it cannot see: a model that began a part and then stopped, and a
+  command that hangs. Those wait for `turn_timeout`. A model that thinks
+  for longer than the limit without the server storing a thought is ended
+  too: raise the limit for it, or set 0.
+- **Claude Code and Codex** do not end a turn early. Their streams have
+  whole messages and items, so a model that is writing a long file sends
+  nothing for minutes, the same as one that is gone. The run shows the
+  silence (`no answer from <model> for 2m 10s`) and `turn_timeout` ends the
+  turn.
+
 | Adapter | How it runs |
 | --- | --- |
 | Claude Code (`claude_code.py`) | `claude -p --output-format stream-json --verbose --permission-mode acceptEdits` with an allowed-tools list (Read, Edit, MultiEdit, Write, Glob, Grep, LS, TodoWrite, package installs, `npx tsc`, `npm run build/lint`, `ls`, `git status/diff`) and denied tools (`Edit/MultiEdit/Write(.contexer/**)`, `git commit/push/reset/checkout`, `rm -rf`); `--max-budget-usd`, `--model`, `--resume <session>`. The prompt goes to stdin; NDJSON events are parsed for progress, cost and the final `result` |
 | Codex (`codex_agent.py`) | `codex exec --json --skip-git-repo-check --sandbox workspace-write --config approval_policy="never" --config sandbox_workspace_write.network_access=true --cd <dir> [--model] -`, and `resume <thread_id> -` for repairs. Only `turn.completed` / `turn.failed` end a turn. Codex reports no cost, so `--budget` does not apply |
-| OpenCode (`opencode_agent.py`) | Talks to `opencode serve` over HTTP (its own server on a free port for each run; `OPENCODE_SERVER_URL` names one to use instead), starting it if `/global/health` does not answer (60 s). A session per run; tool calls are polled every 2 s for progress. The server is started with `OPENCODE_CONFIG_CONTENT` carrying `permission.edit` rules that deny `.contexer/**`, added to any config the user passes (checked live on OpenCode 1.4.3; a shell command can still write there, which the tamper guard catches). On a timeout or Ctrl+C the session is aborted. With `OPENROUTER_API_KEY` and no model chosen it uses `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free` |
+| OpenCode (`opencode_agent.py`) | Talks to `opencode serve` over HTTP (its own server on a free port for each run; `OPENCODE_SERVER_URL` names one to use instead), starting it if `/global/health` does not answer (60 s). A session per run; tool calls are polled every 2 s for progress. The server is started with `OPENCODE_CONFIG_CONTENT` carrying `permission.edit` rules that deny `.contexer/**`, added to any config the user passes (checked live on OpenCode 1.4.3; a shell command can still write there, which the tamper guard catches). On a timeout, a silence longer than `silence_timeout` or Ctrl+C the session is aborted. With `OPENROUTER_API_KEY` and no model chosen it uses `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free` |
 | Scripted (`scripted.py`) | Applies queued file writes per turn (`None` deletes). `--agent scripted --model turns.json` reads them from a JSON list; used by tests and to try a setup without a model |
 
 Claude Code and Codex run in a worker thread; on cancellation the tree is
@@ -2089,6 +2123,7 @@ and prints the fix under each problem.
 | `[agent] max_repair_rounds` | 2 | Repair rounds after the first attempt |
 | `[agent] budget_usd` | none | Stop when the agent has spent this much |
 | `[agent] turn_timeout` | 900 | Seconds per agent turn |
+| `[agent] silence_timeout` | 240 | Seconds a turn may go with nothing at all from the agent before it is ended early, with the model and the time in the reason. 0 turns it off. Acted on by OpenCode; Claude Code and Codex are left to `turn_timeout` ([adapters](#11-coding-agent-adapters)) |
 | `[agent] escalate_model` | none | A stronger model for what `model` could not fix ([the run loop](#9-the-run-loop)) |
 | `[agent] escalate_after` | unset: 2, or rounds − 1 when that is less | Repair rounds in a row that did not help before the switch (at least 1, below the rounds) |
 | `[agents] max_usd` | none | One budget in USD for the coding agent and Contexer's agents together; `--max-usd` wins. Read by `run`, `test` and `issue build`. Refused at the start when part of the spend cannot be known |
