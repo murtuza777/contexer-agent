@@ -1083,9 +1083,29 @@ or a block in `AGENTS.md` that starts with a marker so it is added once).
 timeout, budget_usd, on_progress) -> AgentTurn` with `status`
 (`completed`, `failed`, `timeout`, `budget_exceeded`, `cancelled`),
 `session_id`, `summary`, `error`, `cost_usd`, `duration_seconds`,
-`num_turns`, `tool_calls`, `files_touched`, `permission_denials`. The turn is
+`num_turns`, `tool_calls`, `tokens` (every token of the turn's model calls,
+where the agent says), `files_touched`, `permission_denials`. The turn is
 informational only. Process-based adapters track their running trees
 (`_track`/`_untrack`); `stop()` kills them, and `close()` calls `stop()`.
+
+**Progress during a turn** (`agents/base.py: Progress`, `TurnWatcher`,
+`tell`). `on_progress` given a plain callback is told one line per tool
+call, as it always was. Given a `TurnWatcher`, it is told each `Progress`
+whole: a `tool` call with its tool and target and whether it is still
+`running`, `busy` when the model has begun something that is not a call
+yet, `idle` when what was running is over and the model is waited on
+again, a `message` the agent wrote, `usage`, and the counts so far
+(`files`, `tokens`, `cost_usd`; None where the agent's stream does not say,
+never zero). What each adapter can say:
+
+| Adapter | Calls | Said | Tokens | Known to be at work |
+| --- | --- | --- | --- | --- |
+| Claude Code | each `tool_use`, running until its `tool_result` | each text block | per message of the model as the stream has it; the whole turn from `result` | inside a tool call only: the stream has whole messages, so a model that is writing one sends nothing |
+| Codex | commands and MCP calls from `item.started` to `item.completed`; edits when done | each `agent_message` | once, at `turn.completed` | inside a command or a tool call only |
+| OpenCode | each tool part, running until it is `completed` or `error` | each text part when it has ended | per `step-finish` part | also while a thought, a message or a tool call's input has begun and not ended (the server stores a part at its start and at its end, not the words between) |
+
+No adapter reports cost before its turn ends. The run turns this into
+events (`graph/turn_events.py`, below under the run view).
 
 | Adapter | How it runs |
 | --- | --- |
@@ -1699,7 +1719,8 @@ attempt-<n>/           contexer run: the same, per attempt (plus run-result.json
                        what the coding agent was sent, secrets masked; it can quote the app's pages)
 checkpoint.sqlite      contexer run: the state after every node; what --resume reads
 agents/<name>.jsonl    one transcript per Contexer agent (crew/), secrets masked
-trace.jsonl            every run event, model call and tool call in order; no prompts or page content
+trace.jsonl            every run event, model call and tool call in order; no prompts or page content,
+                       but one line of each thing the coding agent said (secrets masked)
 replay/                contexer test: a screenshot per replayed finding
 screens/               contexer test: screenshots the Tester took
 draft-contract.json    contexer test: the confirmed checks, not approved
@@ -1924,7 +1945,8 @@ events (`graph/context.py: RunEvent`: the words the log always had, plus
 the values a view needs). Two things come from the same events:
 
 - *Lines that stay.* `› Attempt 1 · implementing with claude-code`, then
-  `1 file changed · 23s · $0.65`, then the verdict (`✗ 5 of 7 checks proven
+  `1 file changed · 5 tool calls · 12.4k tokens · 1m 16s · $1.06` (tokens
+  and cost when the agent reported them), then the verdict (`✗ 5 of 7 checks proven
   · 2 failed`) with each check that did not hold and what the browser saw
   under it, with a hanging indent. Triage's decision, a revert and the
   review are one line each. They are printed once, so a terminal, a CI
@@ -1935,13 +1957,51 @@ the values a view needs). Two things come from the same events:
   it is at marked), the attempt and the most attempts the run may make,
   every check with its state (the ones that failed first, with the short
   reason, at most 12 lines), a status line (`Agent working · 0:41 · 2 tool
-  calls · Edit src/app.js`), and a footer with the time and what the
-  coding agent has spent, next to its budget when one is set. It is drawn
-  from the first drafting or planning step, and taken away for a question
-  to the person and at the end. The step is worked out from the kinds of
-  events, so a redraft after a correction in the middle of a run still
-  shows `build`. The events hold no token counts and nothing about how
-  full a model's context is, so the footer shows neither.
+  calls · 1 file changed · 12.4k tokens`), and a footer with the time and
+  what the coding agent has spent, next to its budget when one is set. It
+  is drawn from the first drafting or planning step, and taken away for a
+  question to the person and at the end. The step is worked out from the
+  kinds of events, so a redraft after a correction in the middle of a run
+  still shows `build`. Nothing says how full a model's context is, so the
+  block does not either.
+
+**While the coding agent works** (`graph/turn_events.py`,
+`RunView._turn_lines`). A timer reads the same for a turn that goes well
+and for a model that never answers, so the block shows the agent's own
+events under the status line:
+
+```
+⠋ Agent working · 1:16 · 7 tool calls · 2 files changed · 21.9k tokens
+    Read src/app.js
+    Edit src/app.js
+  › Run npm test · 45s
+    "The count is read before the task is marked done, so it is one…"
+```
+
+The last three tool calls, worded from the tool and its target
+(`_CALL_WORDS`: `bash` and `shell` are "Run", `grep` is "Search for"; a
+tool that is not listed keeps its name). The one the agent is inside has
+the `›` mark and is not dim, with its age once that passes 30 s; so does
+"Thinking" when the adapter knows the model has begun to answer. The last
+thing the agent said is one quoted line, cut after a word. The counts are
+the ones the agent reported, and a count it did not report is left out,
+never shown as 0. When nothing is running and nothing has arrived for 30 s
+the block says `no answer from <model> for 2m 10s` (the model the run
+chose, else the agent's name), and from 3 minutes with the `!` mark in
+yellow. Terminals have one dim, so the earlier calls are all equally dim.
+The block's clock is the run's own (`RunView._elapsed`), so it also moves
+in a run that was resumed.
+
+The events of a turn, all in `--json` and `trace.jsonl`: `agent` (a tool
+call: `message` is its line, and `tool`, `target`, `running` when the
+adapter knows them), `agent-busy`, `agent-idle`, `agent-says` (one line of
+what the agent said, at most 300 characters, secrets masked),
+`agent-usage`, `agent-note` (the agent's session id), and `agent-quiet`
+(`model`, `seconds`): the run's own line about a silence, after 30 s and
+then every 30 s while it lasts, for a log that has no clock. `files`,
+`tokens` and `cost_usd` ride on these when the agent reported them;
+`attempt-start` has the `model`, and `agent-done` has `tool_calls` and
+`tokens`.
 
 `contexer runs show RUN` lists the attempts of a run. With `--diff` it
 prints the change of the whole run (kept in `run.json`), or with
@@ -1953,9 +2013,9 @@ the system pager; into a pipe it is the plain diff, unwrapped.
 The summary at the end of a graph run does not repeat the attempts.
 
 `contexer run --json` prints the events instead, one JSON object per line
-and nothing else: `run-start`, `checks`, `attempt-start`, `agent`,
-`agent-done`, `phase`, `verdict`, `strategy`, `review`, `revert`, `app`,
-and a last `end` with `terminal`, `reason`, `exit_code`, `attempts`,
+and nothing else: `run-start`, `checks`, `attempt-start`, `agent` and the
+other events of a turn (above), `agent-done`, `phase`, `verdict`,
+`strategy`, `review`, `revert`, `app`, and a last `end` with `terminal`, `reason`, `exit_code`, `attempts`,
 `cost_usd`, `caveats` (what a pass does not know; empty for a clean run),
 `report`, `pull_request` and `draft`. It needs `--yes`, since
 it cannot stop to ask.
@@ -1964,7 +2024,10 @@ it cannot stop to ask.
 for a CI log, a pipe or a screen reader: no colour, nothing redrawn, a
 mark at the start of a line as a word (`ok:`, `not ok:`, `open:`,
 `warning:`), `·` as a comma, a failed check and what the browser saw on
-one line, and no line wrapped. It is a rewrite of the text on its way
+one line, and no line wrapped. It has no block, so a turn is lines too:
+each tool call (`    Run npm test`), what the agent said in quotes, and
+the run's `no answer from <model> for 30s` lines, a `warning:` from 3
+minutes (a pipe without `--plain` gets only those). It is a rewrite of the text on its way
 out, so it also changes those characters inside a check's own words. It
 is an option of `run` only, and Typer's own usage errors (an option that
 does not exist) keep their box.

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -20,8 +21,67 @@ if TYPE_CHECKING:
 
 TurnStatus = Literal["completed", "failed", "timeout", "budget_exceeded", "cancelled"]
 
-# Progress callback: short human-readable lines ("Editing src/App.tsx").
+# Progress callback: short human-readable lines ("Editing src/App.tsx"), one per tool call.
 ProgressFn = Callable[[str], None]
+
+ProgressKind = Literal["tool", "busy", "idle", "message", "usage", "note"]
+
+
+@dataclass(frozen=True)
+class Progress:
+    """One thing a coding agent reported while a turn runs, as its own stream said it.
+
+    * ``tool``: a tool call began. ``text`` is the line an adapter always sent ("edit app.js"); ``tool``
+      and ``target`` are its two halves, for a view that words them itself. ``running`` says the adapter
+      will report when the call is over, so until then the agent is known to be inside it.
+    * ``busy``: the model has begun something that is not a tool call yet ("Thinking").
+    * ``idle``: whatever was running or begun is over; the next thing is the model's to send.
+    * ``message``: what the agent said, in ``text``.
+    * ``usage``: only the counts changed.
+    * ``note``: a line for a log that is none of these (the session's id).
+
+    The counts are for the turn so far and ride on any kind. None means the agent's stream has not said:
+    never zero. ``files`` are the files its edit tools touched, ``tokens`` every token of its model calls,
+    in and out, the ones read from a cache included.
+    """
+
+    kind: ProgressKind
+    text: str = ""
+    tool: str = ""
+    target: str = ""
+    running: bool = False
+    files: int | None = None
+    tokens: int | None = None
+    cost_usd: float | None = None
+
+
+class TurnWatcher:
+    """A progress callback that is told everything a turn reports, not only a line per tool call.
+
+    An adapter tells a plain :data:`ProgressFn` what it always did. One of these is told each
+    :class:`Progress` whole (see :func:`tell`). A line from an adapter that knows only lines reaches it
+    as a tool call.
+    """
+
+    def __init__(self, on_progress: Callable[[Progress], None]) -> None:
+        self._on_progress = on_progress
+
+    def __call__(self, told: str | Progress) -> None:
+        self._on_progress(told if isinstance(told, Progress) else Progress("tool", told))
+
+
+def tell(on_progress: ProgressFn | None, progress: Progress) -> None:
+    """Pass ``progress`` on: whole to a :class:`TurnWatcher`, as its line to a callback that takes lines."""
+    if isinstance(on_progress, TurnWatcher):
+        on_progress(progress)
+    elif on_progress is not None and progress.kind in ("tool", "note") and progress.text:
+        on_progress(progress.text)
+
+
+def span(seconds: float) -> str:
+    """``45s``, ``2m 10s``: a length of time as the run view writes it."""
+    minutes, secs = divmod(int(round(seconds)), 60)
+    return f"{minutes}m {secs:02d}s" if minutes else f"{secs}s"
 
 
 class AgentTurn(BaseModel):
@@ -35,6 +95,8 @@ class AgentTurn(BaseModel):
     duration_seconds: float = 0.0
     num_turns: int | None = None
     tool_calls: int = 0
+    # Every token of the turn's model calls, in and out, where the agent says. None: it did not say.
+    tokens: int | None = None
     files_touched: list[str] = Field(default_factory=list)
     permission_denials: list[str] = Field(default_factory=list)
 

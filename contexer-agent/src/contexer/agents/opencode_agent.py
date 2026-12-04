@@ -19,7 +19,7 @@ from typing import Any
 
 import httpx
 
-from contexer.agents.base import AgentTurn, CodingAgentAdapter, ProgressFn
+from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, tell
 from contexer.agents.claude_code import agent_env
 from contexer.checkpoint.shadow import SECRET_FILES
 from contexer.opencode.adapter import OpenCodeAdapter
@@ -85,9 +85,8 @@ class OpenCodeAgent(CodingAgentAdapter):
                 session_id = session.id
             else:
                 await tools.poll(adapter, session_id, None, count=False)  # earlier turns' calls are not this turn's
-            if on_progress:
-                on_progress(f"OpenCode session {session_id} working")
-            # The message endpoint answers only when the turn ends; report tool calls as they happen.
+            tell(on_progress, Progress("note", f"OpenCode session {session_id} working"))
+            # The message endpoint answers only when the turn ends; report what the session gains as it happens.
             watcher = asyncio.create_task(tools.follow(adapter, session_id, on_progress))
             try:
                 result = await adapter.send_prompt(session_id=session_id, prompt=prompt, wait=True, timeout=timeout)
@@ -109,6 +108,7 @@ class OpenCodeAgent(CodingAgentAdapter):
                 error=f"OpenCode unavailable: {exc}",
                 duration_seconds=time.monotonic() - started,
                 tool_calls=tools.count,
+                tokens=tools.tokens,
             )
         status = {
             ExecutionStatus.COMPLETED: "completed",
@@ -129,6 +129,7 @@ class OpenCodeAgent(CodingAgentAdapter):
             error=result.error,
             duration_seconds=time.monotonic() - started,
             tool_calls=tools.count,
+            tokens=tools.tokens,
             files_touched=[d.file for d in result.diff],
         )
 
@@ -258,14 +259,32 @@ def _azure_provider(model: str | None, env: dict[str, str]) -> dict[str, Any] | 
 _TARGET_KEYS = ("filePath", "path", "command", "pattern", "url")
 
 
+# OpenCode's tools that write a file.
+_EDIT_TOOLS = {"edit", "write", "multiedit", "patch", "apply_patch"}
+
+
 class _ToolWatch:
-    """Turns the session's tool parts into progress lines ("edit app.js", "bash npm test")."""
+    """Reads the session while a turn runs and passes on what it gained: the tool calls ("edit app.js",
+    "bash npm test"), what the agent said, what the model has begun, and the tokens so far.
+
+    The server stores a part when it begins and again when it ends (opencode 1.4.3, session/processor.ts):
+    a thought and a message first with no text and no end time, a tool call as ``pending`` while the model
+    writes its input, then ``running``, then ``completed`` or ``error``. The words in between are not
+    stored, so a part that has begun and not ended is all that says the model is at work.
+    """
 
     def __init__(self, workdir: Path, interval: float = 2.0) -> None:
         self.workdir = workdir.resolve()
         self.interval = interval
         self.count = 0
+        # Every token of this turn's model calls so far. None: the server has not said any yet.
+        self.tokens: int | None = None
         self._seen: set[str] = set()
+        # Parts the session held before this turn: an earlier turn's, never this one's.
+        self._earlier: set[str] = set()
+        self._edited: set[str] = set()
+        # What the agent has begun and not finished, as it was last passed on; "" when nothing is.
+        self._begun = ""
 
     async def follow(self, adapter: OpenCodeAdapter, session_id: str, on_progress: ProgressFn | None) -> None:
         while True:
@@ -278,28 +297,70 @@ class _ToolWatch:
     async def poll(
         self, adapter: OpenCodeAdapter, session_id: str, on_progress: ProgressFn | None, count: bool = True
     ) -> None:
+        running = writing_call = writing_message = thinking = False
+        tokens = self.tokens
         for message in await adapter.get_messages(session_id):
-            for part in message.parts:
-                status = (part.state or {}).get("status")
-                key = part.id or part.callID
-                if part.type != "tool" or status not in ("running", "completed", "error") or not key:
-                    continue
-                if key in self._seen:
-                    continue
-                self._seen.add(key)
+            for index, part in enumerate(message.parts):
+                key = part.id or part.callID or f"{message.info.id}:{index}"
                 if not count:
+                    self._earlier.add(key)
                     continue
-                self.count += 1
-                if on_progress:
-                    on_progress(self._describe(part.tool or "tool", (part.state or {}).get("input") or {}))
+                if key in self._earlier or message.info.role != "assistant":
+                    continue  # an earlier turn's, or the prompt itself
+                status = (part.state or {}).get("status")
+                unfinished = bool(part.time and part.time.get("start") and not part.time.get("end"))
+                if part.type == "tool":
+                    running = running or status == "running"
+                    writing_call = writing_call or status == "pending"
+                    if status in ("running", "completed", "error") and key not in self._seen:
+                        self._seen.add(key)
+                        self.count += 1
+                        tell(on_progress, self._call(part.tool or "tool", (part.state or {}).get("input") or {}, status == "running"))
+                elif part.type == "reasoning":
+                    thinking = thinking or unfinished
+                elif part.type == "text":
+                    writing_message = writing_message or unfinished
+                    if part.text and not unfinished and key not in self._seen:
+                        self._seen.add(key)
+                        tell(on_progress, Progress("message", part.text))
+                elif part.type == "step-finish" and part.tokens and key not in self._seen:
+                    self._seen.add(key)
+                    self.tokens = (self.tokens or 0) + _step_tokens(part.tokens)
+        begun = (
+            "tool" if running
+            else "Writing a tool call" if writing_call
+            else "Writing a message" if writing_message
+            else "Thinking" if thinking
+            else ""
+        )  # fmt: skip
+        if begun != self._begun:
+            self._begun = begun
+            if not begun:
+                tell(on_progress, Progress("idle"))
+            elif begun != "tool":  # a running call was passed on as the call itself
+                tell(on_progress, Progress("busy", begun))
+        if self.tokens != tokens:
+            tell(on_progress, Progress("usage", tokens=self.tokens))
 
-    def _describe(self, tool: str, params: dict) -> str:
+    def _call(self, tool: str, params: dict, running: bool) -> Progress:
         target = next((str(params[k]) for k in _TARGET_KEYS if params.get(k)), "")
         try:
             target = Path(target).resolve().relative_to(self.workdir).as_posix() if target else target
         except (ValueError, OSError):
             pass
-        return f"{tool} {target[:100]}".strip()
+        target = target[:100]
+        if tool in _EDIT_TOOLS and target:
+            self._edited.add(target)
+        files = len(self._edited) or None
+        return Progress("tool", f"{tool} {target}".strip(), tool=tool, target=target, running=running, files=files)
+
+
+def _step_tokens(tokens: dict[str, Any]) -> int:
+    """Every token of one model call as a ``step-finish`` part counts them: in, out, reasoning, and the cache's."""
+    cache = tokens.get("cache")
+    cached = [cache.get("read"), cache.get("write")] if isinstance(cache, dict) else []
+    counts = [tokens.get("input"), tokens.get("output"), tokens.get("reasoning"), *cached]
+    return sum(int(c) for c in counts if isinstance(c, (int, float)))
 
 
 def _free_port() -> int:

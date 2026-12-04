@@ -75,6 +75,8 @@ class OpenCodePart(BaseModel):
     tool: str | None = None
     time: dict[str, Any] | None = None
     state: dict[str, Any] | None = None
+    # On a `step-finish` part: what one call of the model used (input, output, reasoning, cache.read, cache.write).
+    tokens: dict[str, Any] | None = None
 
 
 class OpenCodeMessageInfo(BaseModel):

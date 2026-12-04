@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from contexer.agents import create_agent
+from contexer.agents.base import Progress, TurnWatcher
 from contexer.agents.codex_agent import CodexAgent
 
 pytestmark = pytest.mark.anyio
@@ -100,6 +101,21 @@ async def test_a_turn_reports_the_thread_edits_and_summary(fake_codex: Path, wor
     assert "sandbox_workspace_write.network_access=true" in args
     assert args[args.index("--model") + 1] == "gpt-5-codex"
     assert "resume" not in args
+
+
+async def test_a_watcher_is_told_the_commands_the_edits_what_was_said_and_the_tokens(fake_codex: Path, workdir: Path) -> None:
+    seen: list[Progress] = []
+    turn = await CodexAgent(executable=str(fake_codex)).run_turn(workdir, "Make the counter work", on_progress=TurnWatcher(seen.append))
+    assert turn.status == "completed", turn.error
+    assert seen == [
+        Progress("tool", "$ npm test", tool="shell", target="npm test", running=True),
+        Progress("idle"),  # the command ended: the next thing is the model's to send
+        Progress("tool", "Edited app.js", tool="edit", target="app.js", files=1),
+        Progress("tool", "Created src/new.js", tool="write", target="src/new.js", files=2),
+        Progress("message", "Fixed the counter in app.js"),
+        Progress("usage", tokens=1500),  # Codex says them once, when the turn is over
+    ]
+    assert turn.tokens == 1500 and turn.tool_calls == 2
 
 
 async def test_a_repair_turn_resumes_the_same_thread(fake_codex: Path, workdir: Path) -> None:
