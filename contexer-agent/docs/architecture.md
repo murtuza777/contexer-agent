@@ -792,7 +792,25 @@ when there are other approved contracts and no baseline yet, `plan` leads to
   told to make them pass renames the app to fit; a live run did exactly
   that. When nothing runs yet the checks are drafted from the goal alone.
   The page is read as it loads, so names that only exist after an action
-  (the label a new task's checkbox gets) are still guessed.
+  (the label a new task's checkbox gets) are still guessed. The approval
+  then says that nothing could be started, and how to tell Contexer to
+  start the app (`[app] start`, or the app's folder): code cannot tell an
+  app the first turn will create from Contexer started in the wrong folder.
+- **A check must observe what it describes.** Code decides which checks
+  are hollow (`contract/coverage.py: hollow_checks`): one that expects
+  only `no_errors` under a description that names no error, a second
+  smoke check of the same page load under other words, or every check
+  being the same page load under different descriptions. A hollow draft
+  goes back to the Intent agent once with the invalid ones
+  (`crew/intent.py`); what is still hollow, and what the agent lists as
+  `not_checkable`, is kept in the contract as `unobservable`, shown apart
+  from the checks before approval and named in the run's last line. When
+  that list is not empty and no check is left but a page load without
+  errors, the `intent` node ends the run before approval, and `approve`
+  does the same for a contract written or approved earlier
+  (`Contract.nothing_tests_the_goal`). `contexer test`, `contexer
+  contract draft` and a run with no model for its own agents apply the
+  same rule in their own words.
 - **Routing.** `routing.py` holds every edge as a pure function of the
   state. A state with a terminal outcome goes to `finalize` from every node;
   a move that is not one of the five goes to `finalize`.

@@ -10,6 +10,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from contexer.contract.coverage import hollow_checks
 from contexer.crew.transcript import Masker
 from contexer.crew.untrusted import UNTRUSTED_RULE, quoted_goal, untrusted
 from contexer.llm.base import LLMProvider
@@ -163,7 +164,7 @@ class GoalAnalyzer:
             )
 
         if best is not None and best.acceptance_criteria:
-            return _ensure_runtime_criterion(best)
+            return _ensure_runtime_criterion(_without_hollow(best))
         return self._dynamic_rule_analysis(goal)
 
     async def _analyze_with_llm(
@@ -351,6 +352,18 @@ def _check_coverage(analysis: GoalAnalysis) -> float:
     """Share of criteria with an executable check (0.0 for no criteria)."""
     criteria = analysis.acceptance_criteria
     return sum(1 for c in criteria if c.check is not None) / len(criteria) if criteria else 0.0
+
+
+def _without_hollow(analysis: GoalAnalysis) -> GoalAnalysis:
+    """Take out the criteria whose check observes nothing of what they describe; their descriptions are kept apart.
+
+    Code decides which (``contract/coverage.py: hollow_checks``). They are shown as not checked, never as checks.
+    """
+    found = hollow_checks([(c.description, c.check) for c in analysis.acceptance_criteria])
+    if found:
+        analysis.unobservable = [c.description for position, c in enumerate(analysis.acceptance_criteria) if position in found]
+        analysis.acceptance_criteria = [c for position, c in enumerate(analysis.acceptance_criteria) if position not in found]
+    return analysis
 
 
 def _runtime_criterion() -> AcceptanceCriterion:

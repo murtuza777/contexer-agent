@@ -63,7 +63,7 @@ from contexer.config.project import (
     load_project_env,
 )
 from contexer.contract import Contract, ContractError, ContractStore
-from contexer.contract.models import UNCHECKED_HEADING
+from contexer.contract.models import INSTEAD_OF_A_RUN, UNCHECKED_HEADING, UNOBSERVABLE_HEADING, unobservable_parts
 from contexer.contract.store import AUTOMATIC_APPROVAL
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import Budget, unenforceable
@@ -265,7 +265,11 @@ def run(
         check_free_quota(console, drafting, agent, yes)
         from_issue = ISSUE_ORIGIN.format(number=issue) if issue is not None else ""
         contract, graph_preview, graph_analyzer = _draft(console, project, store, goal, url, drafting, draft_id, from_issue)
-        contract = _from_issue(store, contract, issue)
+        if not contract.nothing_tests_the_goal():
+            contract = _from_issue(store, contract, issue)
+    if contract is not None and contract.nothing_tests_the_goal():
+        # Before approval, and for a contract approved earlier too: page loads under these descriptions prove nothing of the goal.
+        refuse(unobservable_parts(contract.unobservable_lines()), INSTEAD_OF_A_RUN)
     if model_for_crew is not None:
         # The estimate's count of model calls, against what is left of a free daily allowance.
         ceiling = _estimate(settings, crew_budget, True, contract is None and not resume).model_calls
@@ -427,6 +431,16 @@ def _asker(
             console.print()
             console.print(f"  [yellow]{UNCHECKED_HEADING}[/]")
             term.bullets(console, [escape(line) for line in unchecked], indent=4)
+        not_checked = [str(line) for line in request.get("not_checked", [])]
+        if not_checked:
+            # Apart from the checks: nothing above proves these, and approving the checks does not claim them.
+            console.print()
+            console.print(f"  [yellow]{UNOBSERVABLE_HEADING}[/]")
+            term.bullets(console, [escape(line) for line in not_checked], indent=4)
+        no_app = str(request.get("no_app") or "")
+        if no_app:
+            console.print()
+            term.note(console, "warn", escape(no_app))
         console.print()
         contract_id = str(request.get("contract_id") or "")
         if yes:
@@ -459,6 +473,10 @@ def _asker(
                     console.print()
                     console.print(f"  [yellow]{UNCHECKED_HEADING}[/]")
                     term.bullets(console, [escape(line) for line in edited.unchecked_lines()], indent=4)
+                if edited.unobservable_lines():
+                    console.print()
+                    console.print(f"  [yellow]{UNOBSERVABLE_HEADING}[/]")
+                    term.bullets(console, [escape(line) for line in edited.unobservable_lines()], indent=4)
                 console.print()
 
     def ask(request: dict[str, Any]) -> dict[str, Any]:
@@ -754,7 +772,8 @@ def _draft(
 
     with console.status("[dim]Compiling the goal into checks, then trying them on the app as it is...[/dim]"):
         contract, preview = asyncio.run(compile_contract())
-    store.save(contract)
+    if not contract.nothing_tests_the_goal():  # such a draft is not written here: the caller says why, in its own form
+        store.save(contract)
     return contract, preview, analyzer
 
 

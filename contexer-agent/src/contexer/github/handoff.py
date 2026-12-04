@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING
 
 from contexer.checkpoint.shadow import TOOL_LEFTOVERS
 from contexer.contract import Contract
-from contexer.contract.models import UNCHECKED_HEADING, unchecked_line
+from contexer.contract.models import UNCHECKED_HEADING, unchecked_line, unobservable_line
 from contexer.contract.store import AUTOMATIC_APPROVAL, CONTEXER_DIR, CONTRACTS_DIR
 from contexer.crew.reviewer import found_by, holds_pull_request, prescan
 from contexer.crew.triage import MOVE_LABELS
@@ -625,6 +625,10 @@ def pull_request_body(
     if left_out:
         # Next to "all checks proven": the checks are not the whole goal.
         lines += ["", f"⚠️ **{unchecked_line(len(left_out))}** {UNCHECKED_HEADING}", "", *[f"- {_md(line)}" for line in left_out]]
+    not_checked = contract.unobservable_lines()
+    if not_checked:
+        # The same for what was never a check: no "proven" above covers these.
+        lines += ["", f"⚠️ **{unobservable_line(len(not_checked))}**", "", *[f"- {_md(line)}" for line in not_checked]]
     lines += ["", "### Goal", "", _quote(contract.goal), ""]
     if intent is not None and (intent.behaviours or intent.assumptions or intent.corrections):
         lines += ["### What was understood", ""]

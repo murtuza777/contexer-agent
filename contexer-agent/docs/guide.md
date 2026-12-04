@@ -187,7 +187,12 @@ contexer run "Deleting a task asks for confirmation first" --pr
 ```
 
 1. It drafts the checks and shows them. **You approve.** This is the moment
-   that matters: the checks are the definition of done.
+   that matters: the checks are the definition of done. A check has to
+   observe in the app what its description says: one that only loads a
+   page under "the credentials are rotated" is taken out and listed under
+   "Not checked: nothing in the app shows this". When no check is left
+   that tests the goal (it is about git history, a rotated key, CI
+   configuration, a deployment), the run stops here and nothing is built.
 2. A plan is written for the coding agent, from your code.
 3. The coding agent builds (`--agent claude-code`, `codex` or `opencode`).
 4. Contexer starts the app and proves every check, plus the checks of
