@@ -135,7 +135,14 @@ do both:
   seconds longer than over an API, the calls count against the same plan
   as your coding, and a dollar limit needs prices in `[agents]`.
 - **One API key:** choose OpenCode as the coding agent. Setup gives it the
-  same provider and model it proved for Contexer.
+  same provider and model it proved for Contexer. A run does the same when
+  no coding model is saved or named: OpenCode builds on Contexer's own
+  provider and model (`azure/<deployment>`, `openrouter/...`). The run's
+  header and `contexer doctor` show the model and where it came from. When
+  OpenCode has no such provider (a local Ollama, your own gateway) and you
+  named no model, the run is refused before anything is drafted, with what
+  to set. OpenCode's own free models are used only when you name one: they
+  answer nothing when a program calls them.
 
 Inside a coding agent (section 4) Contexer's MCP tools call no model at
 all: they replay checks and report. They cannot borrow the agent's model
@@ -726,7 +733,9 @@ need.
 
 **OpenCode on Azure** as the coding agent: OpenCode's built-in `azure`
 provider, pointed at the endpoint without the trailing `/v1`, then
-`contexer run ... --agent opencode --model azure/<deployment>`.
+`contexer run ... --agent opencode --model azure/<deployment>`. With Azure
+as Contexer's own provider, `--model` can be left out: OpenCode builds on
+the same deployment.
 Contexer starts OpenCode without its language servers: in a live run they
 made a one-line change take a whole 15-minute turn.
 

@@ -1091,7 +1091,7 @@ informational only. Process-based adapters track their running trees
 | --- | --- |
 | Claude Code (`claude_code.py`) | `claude -p --output-format stream-json --verbose --permission-mode acceptEdits` with an allowed-tools list (Read, Edit, MultiEdit, Write, Glob, Grep, LS, TodoWrite, package installs, `npx tsc`, `npm run build/lint`, `ls`, `git status/diff`) and denied tools (`Edit/MultiEdit/Write(.contexer/**)`, `git commit/push/reset/checkout`, `rm -rf`); `--max-budget-usd`, `--model`, `--resume <session>`. The prompt goes to stdin; NDJSON events are parsed for progress, cost and the final `result` |
 | Codex (`codex_agent.py`) | `codex exec --json --skip-git-repo-check --sandbox workspace-write --config approval_policy="never" --config sandbox_workspace_write.network_access=true --cd <dir> [--model] -`, and `resume <thread_id> -` for repairs. Only `turn.completed` / `turn.failed` end a turn. Codex reports no cost, so `--budget` does not apply |
-| OpenCode (`opencode_agent.py`) | Talks to `opencode serve` over HTTP (its own server on a free port for each run; `OPENCODE_SERVER_URL` names one to use instead), starting it if `/global/health` does not answer (60 s). A session per run; tool calls are polled every 2 s for progress. The server is started with `OPENCODE_CONFIG_CONTENT` carrying `permission.edit` rules that deny `.contexer/**`, added to any config the user passes (checked live on OpenCode 1.4.3; a shell command can still write there, which the tamper guard catches). On a timeout or Ctrl+C the session is aborted. With `OPENROUTER_API_KEY` and no model chosen it uses `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free` |
+| OpenCode (`opencode_agent.py`) | Talks to `opencode serve` over HTTP (its own server on a free port for each run; `OPENCODE_SERVER_URL` names one to use instead), starting it if `/global/health` does not answer (60 s). A session per run; tool calls are polled every 2 s for progress. The server is started with `OPENCODE_CONFIG_CONTENT` carrying `permission.edit` rules that deny `.contexer/**`, added to any config the user passes (checked live on OpenCode 1.4.3; a shell command can still write there, which the tamper guard catches). On a timeout or Ctrl+C the session is aborted. The model is chosen in `opencode_model.py`: the one that was named (`--model`, `[agent] model`, what setup saved, `OPENCODE_MODEL_ID` with `OPENCODE_MODEL_PROVIDER`), else Contexer's own provider and model when OpenCode knows the provider, else `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free` with an `OPENROUTER_API_KEY`. With none of these the adapter is not built (`NoCodingModel`) and `contexer run` is refused before anything is drafted: OpenCode's own free models answer nothing to a program, so there is no default behind them |
 | Scripted (`scripted.py`) | Applies queued file writes per turn (`None` deletes). `--agent scripted --model turns.json` reads them from a JSON list; used by tests and to try a setup without a model |
 
 Claude Code and Codex run in a worker thread; on cancellation the tree is
@@ -1133,7 +1133,10 @@ default_model, opencode_id, native_agent, local, note)`:
 | `custom` | `CONTEXER_CUSTOM_API_KEY` | `--base-url` | — | — |
 
 Providers without a native agent build through OpenCode as
-`<opencode_id>/<model>`.
+`<opencode_id>/<model>` (`ProviderSpec.opencode_model`). `contexer setup`
+saves that id for OpenCode, and a run with no coding model saved or named
+works it out by the same rule from Contexer's own provider and model
+(`agents/opencode_model.py`), so the two cannot disagree.
 
 ### Clients
 

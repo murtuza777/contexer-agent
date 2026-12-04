@@ -19,6 +19,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from contexer.agents import CodingAgentAdapter, create_agent
+from contexer.agents.opencode_model import NoCodingModel
 from contexer.appserver import AppStartError, open_app
 from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.checkpoint.shadow import SnapshotError, unsafe_work_tree
@@ -44,6 +45,7 @@ from contexer.cli.run_resources import (
     _limits_line,
     _run_budget_note,
     agent_hint,
+    agent_line,
     bill_line,
     choose_agent,
     coding_cost,
@@ -52,6 +54,7 @@ from contexer.cli.run_resources import (
     crew_models,
     escalate_after_for,
     escalation_agent,
+    model_origin,
     run_budget,
 )
 from contexer.cli.runview import RunView
@@ -208,9 +211,12 @@ def run(
     store = ContractStore(project)
     chosen_agent, chosen_model = choose_agent(config.agent, agent_name, model)
     try:
-        agent = create_agent(chosen_agent, chosen_model)
+        agent = create_agent(chosen_agent, chosen_model, compiler=config.compiler)
+    except NoCodingModel as exc:  # before anything is drafted or spent: OpenCode is never left to a model nobody chose
+        refuse(exc.why, exc.remedy)
     except ValueError as exc:
         refuse(str(exc), "--agent takes claude-code, codex or opencode; `contexer doctor` shows which are installed.")
+    agent_note = model_origin(agent, config.agent, agent_name, model)
     settings = RunSettings(
         max_repair_rounds=rounds if rounds is not None else config.agent.max_repair_rounds,
         budget_usd=budget if budget is not None else config.agent.budget_usd,
@@ -271,6 +277,8 @@ def run(
         ceiling = _estimate(settings, crew_budget, True, contract is None and not resume).model_calls
         check_free_quota(console, None, agent, yes, crew=model_for_crew, needed=ceiling)
     if contract is not None and contract.status != "approved":
+        # These checks are approved before the run's header is printed, so who builds, and on which model, is said here.
+        term.fields(console, [("Agent", agent_line(agent, agent_note))])
         contract = _approve(console, store, contract, yes, graph_preview, graph_analyzer)
     outcome = execute_graph(
         console,
@@ -292,6 +300,7 @@ def run(
         json_output=json_output,
         verbose=verbose,
         escalation=stronger,
+        agent_note=agent_note,
     )
     final = store.load(outcome.contract_id) if outcome.contract_id and store.exists(outcome.contract_id) else None
     _finish(console, outcome, final, handoff_plan, pr, issue, open_report, json_output, screenshots=screenshots)
@@ -574,10 +583,13 @@ def execute_graph(
     json_output: bool = False,
     verbose: bool = False,
     escalation: CodingAgentAdapter | None = None,
+    agent_note: str = "",
 ) -> RunOutcome:
     """One run: it can wait for an approval or an answer, be stopped, and be resumed.
 
     ``escalation`` is the same coding agent on ``[agent] escalate_model`` (``run_resources.escalation_agent``).
+    ``agent_note`` is where the coding agent's model came from (``run_resources.model_origin``): the header
+    says it beside the model, before any check is approved inside the run.
     """
     from contexer.llm.chat import describe_model
 
@@ -592,7 +604,7 @@ def execute_graph(
     term.fields(
         console,
         [
-            ("Agent", escape(agent.describe()) + _then_model(escalation, settings)),
+            ("Agent", agent_line(agent, agent_note) + _then_model(escalation, settings)),
             ("Model", decides),
             ("Limits", _limits_line(agent, settings) + _run_budget_note(budget)),
             (

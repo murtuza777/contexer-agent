@@ -2,8 +2,8 @@
 
 If no server answers at the configured URL, the adapter starts
 ``opencode serve`` itself (in its own process tree) and stops it on
-``close()``. Models are named ``provider/model``; the default comes from
-``OPENCODE_MODEL_PROVIDER`` / ``OPENCODE_MODEL_ID``.
+``close()``. Models are named ``provider/model``. Which one a run uses when
+none is named, and when it is refused instead, is in ``agents/opencode_model.py``.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import shutil
 import socket
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
@@ -25,6 +25,9 @@ from contexer.checkpoint.shadow import SECRET_FILES
 from contexer.opencode.adapter import OpenCodeAdapter
 from contexer.opencode.models import ExecutionStatus
 from contexer.procutil import ProcessTree, spawn_tree
+
+if TYPE_CHECKING:
+    from contexer.config.project import CompilerSettings
 
 
 class OpenCodeAgent(CodingAgentAdapter):
@@ -38,22 +41,22 @@ class OpenCodeAgent(CodingAgentAdapter):
         model: str | None = None,
         base_url: str | None = None,
         start_server: bool = True,
+        *,
+        compiler: CompilerSettings | None = None,
     ) -> None:
-        from contexer.config.settings import DEFAULT_OPENROUTER_CODING_MODEL, load_config
+        from contexer.agents.opencode_model import choose_opencode_model
+        from contexer.config.settings import load_config
 
         config = load_config()
-        provider, model_id = config.opencode_model_provider, config.opencode_model_id
-        configured = any(os.environ.get(k) for k in ("OPENCODE_MODEL_PROVIDER", "OPENCODE_MODEL_ID"))
-        if not model and not configured and os.environ.get("OPENROUTER_API_KEY"):
-            # OpenCode's own free models refuse headless use; an OpenRouter key works.
-            provider, model_id = "openrouter", DEFAULT_OPENROUTER_CODING_MODEL
-        if model and "/" in model:
-            provider, model_id = model.split("/", 1)
-        elif model:
-            model_id = model
-        self.provider, self.model_id = provider, model_id
-        # Never None here: OpenCode is always sent a model, the one given or the configured one.
-        self.model = f"{provider}/{model_id}"
+        # The model that was named, else Contexer's own (``compiler``: the project's [compiler]). With
+        # neither this raises NoCodingModel: OpenCode's own free models answer nothing to a program,
+        # so there is no default to fall back to, and the command says what to set instead.
+        chosen = choose_opencode_model(model, config, compiler)
+        self.provider, self.model_id = chosen.provider, chosen.model_id
+        # Where the model came from; the run's header and `contexer doctor` say it (run_resources.model_origin).
+        self.model_source = chosen.source
+        # Never None here: OpenCode is always sent a model.
+        self.model = chosen.name
         self.base_url = (base_url or config.opencode_server_url).rstrip("/")
         # Nobody named a server, so the run has its own, on a port of its own (REL-12). The default
         # port was shared: a second run borrowed the first run's server, which had been started in

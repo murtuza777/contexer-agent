@@ -43,6 +43,7 @@ from contexer.cli.run_cli import (
     escalate_after_for,
     escalation_agent,
     execute_graph,
+    model_origin,
     one_engine,
     run_budget,
 )
@@ -237,7 +238,8 @@ def build(
             for warning in plan.warnings:
                 console.print(f"[yellow]{escape(warning)}[/]")
             chosen_agent, chosen_model = choose_agent(config.agent, agent_name, model)
-            agent = create_agent(chosen_agent, chosen_model)
+            # OpenCode with no model to build with is a ValueError too: the issue is told, and nothing is built.
+            agent = create_agent(chosen_agent, chosen_model, compiler=config.compiler)
             # Before anything is spent, as `contexer run` does: [agents.<name>] names a model per agent.
             crew = run_cli.crew_model(project)
             models = crew_models(project, config, default_provider=config.compiler.provider, agents=RUN_AGENTS) if crew is not None else {}
@@ -289,6 +291,7 @@ def build(
             contract=contract,
             on_progress=live.event,
             escalation=stronger,
+            agent_note=model_origin(agent, config.agent, agent_name, model),
         )
         handoff: Handoff | None = None
         handoff_error: str | None = None

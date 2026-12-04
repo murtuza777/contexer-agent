@@ -96,19 +96,7 @@ def environment_findings() -> list[Finding]:
         )
     )
 
-    from contexer.config.user import contexer_home, load_user_settings
-
-    saved = load_user_settings()
-    findings.append(
-        Finding(
-            "Settings",
-            "ok" if saved.provider else "warn",
-            f"{saved.provider} · {saved.model or 'default model'} (saved in {contexer_home()})"
-            if saved.provider
-            else "no provider chosen yet",
-            "Run `contexer setup` to bring your own key and pick models",
-        )
-    )
+    findings.append(_settings_finding())
 
     llm = compiler_llm(None)
     if llm is not None:
@@ -135,11 +123,7 @@ def environment_findings() -> list[Finding]:
 
     agents = [name for name in ("claude", "opencode", "codex") if shutil.which(name)]
     detail = ", ".join(agents) if agents else "none found (only `contexer run` needs one)"
-    if "opencode" in agents and os.environ.get("OPENROUTER_API_KEY"):
-        from contexer.agents.opencode_agent import OpenCodeAgent
-
-        opencode = OpenCodeAgent(start_server=False)
-        detail += f"; `--agent opencode` uses {opencode.provider}/{opencode.model_id}"
+    # Which model OpenCode would build with is a line of the project's findings: [agent] and [compiler] decide it too.
     findings.append(
         Finding(
             "Coding agents",
@@ -175,7 +159,7 @@ def environment_findings() -> list[Finding]:
 
 def project_findings(project: Path) -> list[Finding]:
     from contexer.appserver.detect import StartPlanError, plan_start
-    from contexer.config.project import ProjectConfigError, load_project_config
+    from contexer.config.project import ProjectConfigError, load_project_config, load_project_env
     from contexer.contract import ContractError, ContractStore
     from contexer.workflow.inspector import RepositoryInspector
 
@@ -207,6 +191,10 @@ def project_findings(project: Path) -> list[Finding]:
     if settings.auth is not None:
         findings.append(_sign_in_finding(project, settings.auth))
     findings += _agent_findings(project, settings)
+    load_project_env(project)  # a model key kept in the project's .env, as a run reads it
+    opencode = _opencode_finding(settings)
+    if opencode is not None:
+        findings.append(opencode)
     if settings.agent.escalate_model:
         # The pair as contexer.toml sets it. Whether this agent can switch is asked when a run starts: --agent may differ.
         # The number is the one a run with the file's rounds would use; --rounds can change it.
@@ -248,6 +236,42 @@ def project_findings(project: Path) -> list[Finding]:
         )
     )
     return findings
+
+
+def _settings_finding() -> Finding:
+    """What `contexer setup` saved: the provider and model, and the coding agent with the model saved for it."""
+    from contexer.config.user import contexer_home, load_user_settings
+
+    saved = load_user_settings()
+    if not saved.provider:
+        return Finding("Settings", "warn", "no provider chosen yet", "Run `contexer setup` to bring your own key and pick models")
+    building = ""
+    if saved.agent:
+        building = f" · coding agent {saved.agent}" + (f" on {saved.agent_model}" if saved.agent_model else "")
+    return Finding("Settings", "ok", f"{saved.provider} · {saved.model or 'default model'}{building} (saved in {contexer_home()})")
+
+
+def _opencode_finding(settings: ProjectConfig) -> Finding | None:
+    """The model OpenCode would build with in this project and where it came from, as a run's header says it.
+
+    None when OpenCode is neither installed nor the agent a run here would use. With no model to give it
+    a run is refused before it starts (``agents/opencode_model.py``), so that is said here first: a
+    warning when OpenCode is the agent a run would use.
+    """
+    from contexer.agents import create_agent
+    from contexer.agents.opencode_model import NoCodingModel
+    from contexer.cli.run_resources import choose_agent, model_origin
+
+    chosen = choose_agent(settings.agent, None, None)[0] == "opencode"
+    if not chosen and shutil.which("opencode") is None:
+        return None
+    flag = None if chosen else "opencode"
+    prefix = "" if chosen else "with --agent opencode: "
+    try:
+        agent = create_agent(*choose_agent(settings.agent, flag, None), compiler=settings.compiler)  # starts nothing
+    except NoCodingModel as exc:
+        return Finding("OpenCode model", "warn" if chosen else "ok", prefix + exc.why, exc.remedy[0].upper() + exc.remedy[1:])
+    return Finding("OpenCode model", "ok", f"{prefix}{agent.model} · {model_origin(agent, settings.agent, flag, None)}")
 
 
 def _sign_in_finding(project: Path, auth: AuthSettings) -> Finding:

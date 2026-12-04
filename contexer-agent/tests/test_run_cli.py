@@ -244,6 +244,59 @@ def test_options_that_do_not_go_together_are_refused(project: Path, tmp_path: Pa
     assert result.exit_code == 2 and message in _plain(result.output)
 
 
+# -- which model the coding agent builds with (issue 181) ---------------------------------------------
+
+OWN_MODEL = "Agent opencode (azure/gpt-5.4) · Contexer's own model, as no coding model is set"
+
+
+def _opencode_on_azure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+    """The settings of issue 181 (Azure for Contexer, OpenCode with no model of its own), and no OpenCode to start."""
+    from contexer.agents.opencode_agent import OpenCodeAgent
+    from tests.opencode_models import AZURE_ROOT, nothing_chosen, saved_by_setup
+
+    nothing_chosen(monkeypatch, tmp_path)
+    saved_by_setup(provider="azure", model="gpt-5.4", base_url=AZURE_ROOT, agent="opencode")
+    asked: list[str] = []
+
+    def no_server(self: OpenCodeAgent, workdir: Path) -> Any:
+        asked.append(self.model)
+        raise RuntimeError("the opencode CLI is not installed")
+
+    monkeypatch.setattr(OpenCodeAgent, "_ensure_server", no_server)
+    return asked
+
+
+def test_the_header_says_the_model_opencode_builds_with_and_where_it_came_from(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = _opencode_on_azure(monkeypatch, tmp_path)
+    result = CliRunner().invoke(cli, ["run", "--dir", str(project), "--contract", CONTRACT_ID, "--rounds", "0"])
+    out = _plain(result.output)
+    assert OWN_MODEL in out, result.output
+    assert out.index(OWN_MODEL) < out.index("Limits")  # in the header, before anything runs
+    assert asked and set(asked) == {"azure/gpt-5.4"}  # and that is the model the turn asked for
+    assert "nemotron" not in out
+
+    named = CliRunner().invoke(
+        cli, ["run", "--dir", str(project), "--contract", CONTRACT_ID, "--rounds", "0", "--model", "groq/llama-x"]
+    )
+    assert "Agent opencode (groq/llama-x) · named with --model" in _plain(named.output), named.output
+
+
+def test_the_coding_model_is_said_before_checks_are_approved_ahead_of_the_run(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Checks that are approved before the run's header is printed (a draft named with --contract)."""
+    asked = _opencode_on_azure(monkeypatch, tmp_path)
+    store = ContractStore(project)
+    store.save(store.load(CONTRACT_ID).model_copy(update={"approval": None}))
+    result = CliRunner().invoke(cli, ["run", "--dir", str(project), "--contract", CONTRACT_ID], input="n\n")
+    out = _plain(result.output)
+    assert result.exit_code == 2 and "Not approved" in out, result.output
+    assert OWN_MODEL in out and out.index(OWN_MODEL) < out.index("Approve")
+    assert asked == []  # nothing was built
+
+
 def test_an_issues_goal_is_what_github_shows_not_what_is_hidden_in_it(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`contexer run --issue N` reads the issue the way the Actions path does (github/issues.py: issue_goal)."""
     from types import SimpleNamespace

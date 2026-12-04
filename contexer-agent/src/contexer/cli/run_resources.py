@@ -18,6 +18,7 @@ from contexer.config.project import (
     AgentSettings,
     ProjectConfig,
 )
+from contexer.config.settings import DEFAULT_OPENROUTER_CODING_MODEL
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import DEFAULT_MAX_TOKENS, Budget
 from contexer.crew.estimate import RunEstimate, estimate_run
@@ -169,6 +170,13 @@ def _limits_line(agent: CodingAgentAdapter, settings: RunSettings) -> str:
 
 def choose_agent(project: AgentSettings, flag_name: str | None, flag_model: str | None) -> tuple[str, str | None]:
     """Coding agent and model: --agent/--model, then [agent] in contexer.toml, then `contexer setup`, then Claude Code."""
+    return _choice(project, flag_name, flag_model)[:2]
+
+
+def _choice(project: AgentSettings, flag_name: str | None, flag_model: str | None) -> tuple[str, str | None, str]:
+    """What :func:`choose_agent` chooses, and who named the model, in words ('' when nobody did)."""
+    from contexer.config.user import from_user_settings
+
     set_in_project = project.model_fields_set
     name = (
         flag_name
@@ -177,9 +185,39 @@ def choose_agent(project: AgentSettings, flag_name: str | None, flag_model: str 
         or project.name
     )
     model = flag_model or project.model
+    named = "named with --model" if flag_model else "named in contexer.toml ([agent] model)" if project.model else ""
     if model is None and name == os.environ.get("CONTEXER_AGENT"):
         model = os.environ.get("CONTEXER_AGENT_MODEL")  # saved together with that agent
-    return name, model
+        saved = from_user_settings("CONTEXER_AGENT_MODEL")
+        named = ("saved by `contexer setup`" if saved else "named by CONTEXER_AGENT_MODEL") if model else ""
+    return name, model, named
+
+
+# OpenCodeAgent.model_source, in words, for a model nobody named on the way to the adapter.
+_MODEL_SOURCES = {
+    "environment": "named by OPENCODE_MODEL_PROVIDER and OPENCODE_MODEL_ID",
+    "contexer": "Contexer's own model, as no coding model is set",
+    "openrouter-key": "a free model on your OpenRouter key, as no coding model is set",
+}
+
+
+def model_origin(agent: CodingAgentAdapter, project: AgentSettings, flag_name: str | None, flag_model: str | None) -> str:
+    """Where the coding agent's model came from, for the run's header and `contexer doctor`.
+
+    Only an agent that says how its model was chosen has an answer (OpenCode: ``agents/opencode_model.py``);
+    for the others it is ''. A run once used a model nobody had chosen, and nothing said why.
+    """
+    source = getattr(agent, "model_source", "")
+    if source == "named":
+        return _choice(project, flag_name, flag_model)[2] or "named for this run"
+    return _MODEL_SOURCES.get(source, "")
+
+
+def agent_line(agent: CodingAgentAdapter, origin: str) -> str:
+    """The coding agent with its model and where that came from, as Rich markup for a header's ``Agent`` row."""
+    from rich.markup import escape
+
+    return escape(agent.describe()) + (f" [dim]· {escape(origin)}[/]" if origin else "")
 
 
 _RATE_LIMITED = ("rate limit", "too many requests", "429")
@@ -279,11 +317,13 @@ def agent_hint(outcome: RunOutcome) -> str | None:
         return None
     if not any(problem in reason for problem in _ACCOUNT_PROBLEMS):
         return None
+    # The model is named: without one OpenCode builds on Contexer's own provider, which may be the account that just failed.
+    free = f"--agent opencode --model openrouter/{DEFAULT_OPENROUTER_CODING_MODEL}"
     if os.environ.get("OPENROUTER_API_KEY") and shutil.which("opencode"):
-        return "the agent's account cannot run it; `--agent opencode` runs it on your OpenRouter key's free models."
+        return f"the agent's account cannot run it; `{free}` runs it on a free model of your OpenRouter key."
     if os.environ.get("OPENROUTER_API_KEY"):
         return (
             "the agent's account cannot run it. Install OpenCode (npm i -g opencode-ai) and use "
-            "`--agent opencode` to run it on your OpenRouter key's free models."
+            f"`{free}` to run it on a free model of your OpenRouter key."
         )
     return "the agent's account cannot run it: log in to it, add credit, or choose another with --agent."
