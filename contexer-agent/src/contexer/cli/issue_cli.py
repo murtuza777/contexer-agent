@@ -49,7 +49,7 @@ from contexer.cli.run_cli import (
 )
 from contexer.config.project import ProjectConfigError, load_project_config, load_project_env
 from contexer.contract import Contract, ContractStore
-from contexer.contract.models import unchecked_line
+from contexer.contract.models import INSTEAD_OF_A_RUN, unchecked_line, unobservable_line
 from contexer.controller import RunOutcome, RunSettings
 from contexer.crew.budget import unenforceable
 from contexer.crew.context_sources import ContextSource, issue_source
@@ -92,6 +92,11 @@ issue_app = typer.Typer(
 )
 
 DirOption = typer.Option(Path("."), "--dir", "-d", help="Project directory.", file_okay=False)
+# The note under an issue's draft when no check tests it. A build of it is refused by the run (graph/nodes.py: approve).
+_NO_CHECK_TESTS_IT = (
+    "No check is left that tests this issue: it is about something a browser check cannot observe, and a build "
+    f"would be refused. {INSTEAD_OF_A_RUN[0].upper()}{INSTEAD_OF_A_RUN[1:]}"
+)
 HandOverOption = typer.Option(
     None,
     "--hand-over",
@@ -162,6 +167,8 @@ def draft(
             note = ""
             if result.status != "ok":
                 note = f"The Intent agent did not finish ({result.error or result.status}). Reply `/contexer draft` to try again."
+            elif contract.nothing_tests_the_goal():
+                note = _NO_CHECK_TESTS_IT
             elif not any(c.check for c in contract.criteria):
                 note = "No check could be drafted that a browser can run. Say more concretely what should happen, then reply `/contexer draft`."
             left = Handover(
@@ -177,6 +184,8 @@ def draft(
             if contract.source == "rules":
                 reason = f" ({analyzer.last_error})" if analyzer.last_error else ""
                 note = f"The model returned no usable checks{reason}, so these come from simple rules. Edit them, or reply `/contexer draft` later."
+            elif contract.nothing_tests_the_goal():
+                note = _NO_CHECK_TESTS_IT
             left = Handover(command="draft", issue=number, contract=contract, preview=preview, drafted_by=analyzer.drafted_by or "", note=note)
         if hand_over is not None:
             _leave(hand_over, left)
@@ -588,6 +597,7 @@ async def _draft_with_intent(
             source="llm",
             origin=origin,
             unchecked=result.unchecked,
+            unobservable=result.unobservable,
         )
         return contract, result
 
@@ -664,6 +674,8 @@ def _result_headline(outcome: RunOutcome, handoff: Handoff | None, error: str | 
         headline = f"✅ Done: {decision.proven_count()} proven in a real browser" + (f"; {beside}" if beside else "")
         if outcome.unchecked:  # the checks are not the whole goal, and the issue is where that is read
             headline += f". {unchecked_line(len(outcome.unchecked)).rstrip('.')}"
+        if outcome.unobservable:  # and what was never a check is not among the proven ones
+            headline += f". {unobservable_line(len(outcome.unobservable)).rstrip('.')}"
     elif outcome.terminal == "cancelled":
         headline = "⏹️ Stopped before the run ended"
     else:
