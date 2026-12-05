@@ -432,6 +432,12 @@ and a drafted check that names data the project lacks is sent back once.
   call it.
 - `popen_args`: a `cmd.exe /d /s /c X` command is passed as one string so
   quoted paths survive `cmd.exe`'s own parsing.
+- `run_tree`: `subprocess.run` for a command that starts others, used by the
+  dependency install and `[app] reset`. At the limit the whole tree is ended
+  and `TimeoutExpired` carries what was printed. `subprocess.run(timeout=)`
+  ends only the shell or launcher: on Windows the real command then holds the
+  pipe and the read has no limit, on POSIX it goes on running. A run stopped
+  while a reset runs ends the reset's tree (`gate/session.py`).
 
 ## 8. Drafting checks from a goal
 

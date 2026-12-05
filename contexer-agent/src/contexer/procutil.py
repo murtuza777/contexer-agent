@@ -172,6 +172,40 @@ def spawn_tree(
     return ProcessTree(proc, job)
 
 
+def run_tree(
+    argv: list[str],
+    cwd: str | Path,
+    env: dict[str, str] | None = None,
+    *,
+    timeout: float,
+    started: list[ProcessTree] | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    """``subprocess.run`` for a command that starts others: at the limit the whole tree is ended.
+
+    ``subprocess.run(timeout=)`` kills the one process it started. Through a shell or npm's launcher the
+    real command is a grandchild: on Windows it holds the pipe and ``run`` then reads to the command's end
+    with no limit, and on POSIX it goes on running behind the caller. Here the limit ends everything the
+    command started, and ``subprocess.TimeoutExpired`` carries what was printed until then.
+
+    ``started`` is given the tree as soon as it runs, so a caller that stops waiting can end it.
+    """
+    tree = spawn_tree(argv, cwd, env)
+    if started is not None:
+        started.append(tree)
+    try:
+        output, _ = tree.proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        tree.kill(grace=3)
+        try:
+            output, _ = tree.proc.communicate(timeout=5)
+        except (subprocess.TimeoutExpired, ValueError, OSError):
+            output = b""
+        raise subprocess.TimeoutExpired(argv, timeout, output=output) from None
+    finally:
+        tree.kill(grace=1)
+    return subprocess.CompletedProcess(argv, tree.proc.returncode, output or b"")
+
+
 _CREATE_SUSPENDED = 0x00000004
 
 
