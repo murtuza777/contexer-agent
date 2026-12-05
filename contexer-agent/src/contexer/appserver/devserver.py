@@ -2,8 +2,9 @@
 
 Readiness follows Playwright's ``webServer`` rule: a 2xx, 3xx or 400-403
 response means the server is up. Both ``127.0.0.1`` and ``localhost`` are
-probed, and if the server announces a different port in its log than the one
-it was given, that URL is probed too. If the process exits first, the error
+probed on the port the server was given. A server that moved to another port
+is found through the address its log names, but only when that address can be
+the app's (``_wait_until_ready``). If the process exits first, the error
 carries the last log lines, because build errors are the most common reason a
 dev server never becomes ready.
 
@@ -28,11 +29,26 @@ from typing import IO
 import httpx
 
 from contexer.appserver.detect import StartPlan
+from contexer.appserver.listener import listener_in_tree
 from contexer.crew.transcript import Masker
-from contexer.procutil import ProcessTree, child_env, spawn_tree
+from contexer.procutil import ProcessTree, child_env, run_tree, spawn_tree
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _ANNOUNCED_URL = re.compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0):(\d{2,5})")
+# What the words in front of an address say when the address is not the app's: it is where something points
+# (`/api -> http://...`, an arrow with text before it; Vite's own `➜  Local:` is another character), or it is
+# the address of something started beside the app. Cheap and not complete: a line this does not know is still
+# held back by the three other conditions in `_wait_until_ready`.
+_NOT_THE_APP = re.compile(
+    r"\S\s*(?:->|=>|→)"
+    r"|\b(?:prox(?:y|ying|ied)|upstream|target|forward(?:ing|ed|s)?|api|backend|studio|emulators?|inspector|devtools|graphql)\b",
+    re.IGNORECASE,
+)
+# How long the port the dev server was given is tried alone, before an address its log names may stand in
+# for it. Dev servers listen within a few seconds, and one that builds first (Angular, a large webpack app)
+# within half a minute; until then an address in the log is more likely another program's than the app's.
+# A dev server that really moved to another port costs this wait once per start, so it is not longer.
+_OWN_PORT_ALONE = 30.0
 _READY_STATUSES = set(range(200, 400)) | {400, 401, 402, 403}
 _LOG_LINES = 400
 _INSTALL_TIMEOUT = 900.0
@@ -146,16 +162,13 @@ class DevServer:
         self.on_status(f"Installing dependencies (`{display}`)")
         self._record(f"$ {display}")
         try:
-            proc = subprocess.run(
-                self.plan.install_argv,
-                cwd=self.plan.cwd,
-                env=self._env(),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                timeout=_INSTALL_TIMEOUT,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
+            # npm is a launcher that starts node: the limit has to end the whole tree (procutil.run_tree).
+            proc = run_tree(self.plan.install_argv, self.plan.cwd, self._env(), timeout=_INSTALL_TIMEOUT)
+        except subprocess.TimeoutExpired as exc:
+            for line in (exc.output or b"").decode("utf-8", errors="replace").splitlines():
+                self._record(line)  # where the install stood when it was ended
+            raise DevServerError(f"Dependency install failed: {exc}", self.log_tail()) from exc
+        except OSError as exc:
             raise DevServerError(f"Dependency install failed: {exc}", self.log_tail()) from exc
         for line in proc.stdout.decode("utf-8", errors="replace").splitlines():
             self._record(line)
@@ -185,7 +198,20 @@ class DevServer:
                 self._log_file.flush()
 
     def _wait_until_ready(self) -> str:
-        deadline = time.monotonic() + self.plan.ready_timeout
+        """The address the app answers at: the port it was given, or one its log names when it moved.
+
+        An address in the log is not proof that it is the app's. A dev server prints where its proxy
+        points, and where the API or the database tool it starts beside the app listens; such an address
+        answered first and was taken for the app, and the checks ran against another program. So an
+        address the log names is tried only when all of this holds: the port the server was given has been
+        tried alone for a while (``_OWN_PORT_ALONE``); nothing the server could have started listens on
+        that port (an app that listens and is still building is waited for); its line does not give it to
+        something else (``_announced_ports``); and where the system can say, a process of the started
+        tree is the one that listens there (``appserver/listener.py``). The run is told when it is used.
+        """
+        started = time.monotonic()
+        deadline = started + self.plan.ready_timeout
+        alone_until = started + min(_OWN_PORT_ALONE, self.plan.ready_timeout / 2)
         path = self.plan.ready_path if self.plan.ready_path.startswith("/") else f"/{self.plan.ready_path}"
         with httpx.Client(timeout=10.0, follow_redirects=False) as client:
             while time.monotonic() < deadline:
@@ -197,18 +223,70 @@ class DevServer:
                     raise DevServerError(
                         f"`{self.plan.display}` exited with code {code} before it was ready", self.log_tail()
                     )
-                for base in self._candidate_bases():
-                    try:
-                        response = client.get(base.rstrip("/") + path)
-                    except httpx.HTTPError:
-                        continue
-                    if response.status_code in _READY_STATUSES:
-                        return self._settled(client, base, path)
+                base, listening = self._answering(client, self.plan.port, path)
+                if base is not None:
+                    return self._settled(client, base, path)
+                # Another program can take the port in the moment after it was seen free: then it is not the app's.
+                if time.monotonic() >= alone_until and (not listening or self._ours(self.plan.port) is False):
+                    moved = self._moved(client, path)
+                    if moved is not None:
+                        return moved
                 time.sleep(0.5)
         raise DevServerError(
             f"`{self.plan.display}` did not answer on port {self.plan.port} within {self.plan.ready_timeout:.0f}s",
             self.log_tail(),
         )
+
+    def _answering(self, client: httpx.Client, port: int, path: str) -> tuple[str | None, bool]:
+        """The address on ``port`` that answers as ready, if one does, and whether anything listens there at all."""
+        listening = False
+        for base in self._bases(port):
+            try:
+                response = client.get(base.rstrip("/") + path)
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                continue
+            except httpx.HTTPError:
+                listening = True  # it took the connection and has no answer yet: it is building
+                continue
+            if response.status_code in _READY_STATUSES:
+                return base, True
+            listening = True
+        return None, listening
+
+    def _moved(self, client: httpx.Client, path: str) -> str | None:
+        """The address of a dev server that is not on the port it was given, when its log names one that answers."""
+        for port in self._announced_ports():
+            if self._ours(port) is False:
+                continue  # another program listens there
+            base, _ = self._answering(client, port, path)
+            if base is not None:
+                url = self._settled(client, base, path)
+                self.on_status(
+                    f"`{self.plan.display}` is not on port {self.plan.port}, the port it was given. "
+                    f"Its log names {url} and the app answers there, so the run uses that address"
+                )
+                return url
+        return None
+
+    def _announced_ports(self) -> list[int]:
+        """The ports of this machine the log names, other than the given one, that may be the app's.
+
+        Left out: an address whose line gives it to something else. That is read from the words between
+        the address before it on the line (or the start of the line) and the address itself.
+        """
+        ports: list[int] = []
+        for line in self.log_tail(200).splitlines():
+            label_from = 0
+            for match in _ANNOUNCED_URL.finditer(line):
+                label, label_from = line[label_from : match.start()], match.end()
+                port = int(match.group(1))
+                if port != self.plan.port and port not in ports and not _NOT_THE_APP.search(label):
+                    ports.append(port)
+        return ports
+
+    def _ours(self, port: int) -> bool | None:
+        """Whether a process this server started listens on ``port``; ``None`` when that cannot be told."""
+        return listener_in_tree(port, self._proc) if self._proc is not None else None
 
     def _settled(self, client: httpx.Client, base: str, path: str) -> str:
         """The address a run uses: the project's own name for the app whenever the app answers there.
@@ -227,15 +305,10 @@ class DevServer:
                 pass
         return base
 
-    def _candidate_bases(self) -> list[str]:
-        ports = [self.plan.port]
-        announced = _ANNOUNCED_URL.findall(self.log_tail(200))
-        ports.extend(int(p) for p in announced if int(p) not in ports)
-        bases: list[str] = []
-        for port in ports:
-            names = [self.plan.host, *(name for name in ("127.0.0.1", "localhost") if name != self.plan.host)]
-            bases.extend(f"http://{name}:{port}/" for name in names)
-        return bases
+    def _bases(self, port: int) -> list[str]:
+        """``port`` under each name of this machine, the project's own name for the app first."""
+        names = [self.plan.host, *(name for name in ("127.0.0.1", "localhost") if name != self.plan.host)]
+        return [f"http://{name}:{port}/" for name in names]
 
     def _env(self) -> dict[str, str]:
         # Dev tooling behaves differently when it thinks an agent is driving it (Next.js stops to show

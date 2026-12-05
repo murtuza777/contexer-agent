@@ -16,6 +16,7 @@ from rich.table import Table
 
 from contexer.cli import term
 from contexer.config.user import (
+    UserConfigError,
     UserSettings,
     contexer_home,
     load_credentials,
@@ -56,6 +57,11 @@ def setup(
     if browser:
         # Asked for by name, so nothing is confirmed: this is the command every hint points to.
         raise typer.Exit(code=0 if ensure_browser(console, ask=False, install=True) else 1)
+    try:
+        load_credentials(strict=True)  # said before a key is asked for: a file that cannot be read is not written
+    except UserConfigError as exc:
+        console.print(f"[red]✗[/] {escape(str(exc))}")
+        raise typer.Exit(code=1) from exc
     try:
         spec = _choose_provider(console, provider, yes)
     except ValueError as exc:
@@ -459,8 +465,11 @@ def _show(console: Console) -> None:
         if settings.base_url:
             console.print(f"  endpoint  {escape(settings.base_url)}")
         console.print(f"  building  {escape(settings.agent or 'not chosen')}{f' · {escape(settings.agent_model)}' if settings.agent_model else ''}")
-    for name, value in load_credentials().items():
-        console.print(f"  key       {escape(name)} {escape(mask(value))}")
+    try:
+        for name, value in load_credentials(strict=True).items():
+            console.print(f"  key       {escape(name)} {escape(mask(value))}")
+    except UserConfigError as exc:
+        console.print(f"  [yellow]![/] {escape(str(exc))}")
     overrides = [n for n in ("CONTEXER_LLM_PROVIDER", "CONTEXER_LLM_MODEL", "CONTEXER_AGENT") if os.environ.get(n)]
     if overrides:
         console.print("[dim]Exported variables and a project's contexer.toml take precedence over these.[/]")

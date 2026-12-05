@@ -20,7 +20,7 @@ from urllib.parse import urlparse
 
 from contexer.appserver.detect import shell_argv
 from contexer.checkpoint.shadow import left_out
-from contexer.procutil import child_env, popen_args
+from contexer.procutil import ProcessTree, child_env, run_tree
 
 RESET_TIMEOUT_SECONDS = 120.0
 
@@ -130,17 +130,21 @@ def run_reset(
     cwd: Path,
     env: dict[str, str] | None = None,
     timeout: float = RESET_TIMEOUT_SECONDS,
+    started: list[ProcessTree] | None = None,
 ) -> str | None:
-    """Run the reset command; ``None`` when it succeeded, else why it did not."""
+    """Run the reset command; ``None`` when it succeeded, else why it did not.
+
+    The command runs through a shell, so the limit ends the whole tree (``procutil.run_tree``): a reset
+    that goes on after its limit changes the app's data under the checks that follow. ``started`` is given
+    the tree, so a run that is stopped while it waits here can end the command.
+    """
     try:
-        proc = subprocess.run(
-            popen_args(shell_argv(command)),
-            cwd=str(cwd),
-            env=child_env(env),  # the command is the project's, the code it runs may be the agent's
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+        proc = run_tree(
+            shell_argv(command),
+            cwd,
+            child_env(env),  # the command is the project's, the code it runs may be the agent's
             timeout=timeout,
+            started=started,
         )
     except subprocess.TimeoutExpired:
         return f"`{command}` did not finish within {timeout:.0f}s"
