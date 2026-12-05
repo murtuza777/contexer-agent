@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+Found by a first real run on someone's own project, on 2026-12-05.
+
+### Fixed
+
+- **With OpenCode and no coding model saved, a run builds on the model you chose for Contexer, and says so
+  before you approve anything.** A settings file from 0.8.0 with Azure as the provider and OpenCode as the
+  coding agent held no model for OpenCode, and so did `--agent opencode` on the command line. Contexer then
+  filled in one of OpenCode's own free models, which answer nothing when a program calls them: the first
+  turn waited 15 minutes and the run said only that it had timed out. That fallback is gone. With no coding
+  model named, OpenCode is sent Contexer's own provider and model when OpenCode knows the provider
+  (`azure/<deployment>`, `openrouter/...` and the rest of the catalogue), by the same rule `contexer setup`
+  saves by. Otherwise the run is refused before anything is drafted or spent, with what to set. A model you
+  name is used as given. The run's header shows the model and where it came from, and `contexer doctor` has
+  an "OpenCode model" line. A chosen provider now comes before an OpenRouter key that is merely set, and
+  `OPENCODE_MODEL_PROVIDER` alone no longer names a model (`#181`).
+- **A check that observes nothing of what it describes is not offered as a check, and a goal no check tests
+  starts no run.** A goal about the repository (remove committed secrets from git history, rotate them, add
+  secret scanning) came back from the Intent agent as three checks that each opened `/` and expected no
+  console errors, under three different descriptions. They were shown, approved, and a coding turn was paid
+  for; on a running app, a turn that changed nothing would have ended "3 of 3 checks proven". Code now
+  decides which checks are hollow: one that expects only `no_errors` under a description that names no error
+  and no page load, a second smoke check of the same page load under other words, or every check being the
+  same page load under different descriptions. A hollow draft goes back to the Intent agent once; what is
+  still hollow is listed before approval under "Not checked: nothing in the app shows this", kept in the
+  contract, and named in the run's last line, `run.json`, the pull request and the issue comments. When no
+  check is left that tests the goal, `contexer run` ends before approval and before any coding turn,
+  `contexer test` does not start the Tester and `contexer contract draft` saves nothing. With no app that
+  starts, the reason also says how to tell Contexer to start one (`#183`).
+
 ## 0.9.0 — 2026-12-04
 
 Milestone I, spending less on models: [the plan](docs/production/cost.md). The field test of
