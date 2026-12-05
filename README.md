@@ -6,11 +6,11 @@
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
-**The engineer that owns "done" for your coding agent.**
+**An autonomous agent harness for coding agents that owns "done".**
 
 Contexer does not write code. It sits on top of the coding agent you already
-use (Claude Code, Codex, OpenCode) and does what a senior engineer does for
-a junior one:
+use (Claude Code, Codex, OpenCode) and runs the loop around it until the work
+is proven:
 
 1. It turns a goal into checks, and you approve them.
 2. It briefs the agent: which files, what to reuse, what must not change.

@@ -1,6 +1,6 @@
 # Contexer
 
-**Proof that your coding agent is actually done.**
+**An autonomous agent harness for coding agents that owns "done".**
 
 Contexer sits on top of the coding agents you already use: Claude Code, Codex
 and OpenCode. It turns a goal (or a GitHub issue) into checks you approve, has
