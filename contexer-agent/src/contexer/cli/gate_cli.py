@@ -47,6 +47,27 @@ _METHODS = {"assertion": "[dim]proven[/]", "judgment": "[yellow]LLM-judged[/]", 
 
 DirOption = typer.Option(Path("."), "--dir", "-d", help="Project directory.", file_okay=False)
 UrlOption = typer.Option(None, "--url", "-u", help="Use an app you already run instead of starting one.")
+JudgedOption = typer.Option(
+    None,
+    "--judged",
+    help="Criteria with no check: advisory, or block (they then stop the gate). Default: \\[gate] judged in contexer.toml, else advisory.",
+)
+
+
+def judged_policy(project_dir: Path, flag: str | None) -> str:
+    """What a criterion with no check does to the gate: ``--judged``, else ``[gate] judged`` in contexer.toml, else advisory.
+
+    ``verify`` and ``replay`` took the flag only, so the setting the README shows under ``[gate]`` reached
+    ``run`` and never the gate. A contexer.toml that cannot be read is said by the command when it opens the app.
+    """
+    if flag:
+        return flag
+    from contexer.config.project import ProjectConfigError, load_project_config
+
+    try:
+        return load_project_config(project_dir).gate.judged
+    except ProjectConfigError:
+        return "advisory"
 
 
 def register(app: typer.Typer) -> None:
@@ -91,7 +112,7 @@ def verify(
     all_contracts: bool = typer.Option(False, "--all", "-a", help="Verify every contract in the project."),
     project_dir: Path = DirOption,
     url: str | None = UrlOption,
-    judged: str = typer.Option("advisory", "--judged", help="LLM-judged criteria: advisory or block."),
+    judged: str | None = JudgedOption,
     trace: str = typer.Option("off", "--trace", help="Playwright traces: off, on-failure or on."),
     json_output: bool = typer.Option(False, "--json", help="Print result.json to stdout."),
     open_report: bool = typer.Option(False, "--open", help="Open the HTML report when done."),
@@ -103,10 +124,11 @@ def verify(
     """Prove the running app against contracts; exit 0 pass, 1 fail, 2 needs action, 3 error."""
     if not goal and not contract and not all_contracts:
         raise typer.BadParameter("give a GOAL, --contract ID, or --all")
-    if judged not in ("advisory", "block"):
+    if judged not in (None, "advisory", "block"):
         raise typer.BadParameter("--judged must be 'advisory' or 'block'")
     if trace not in ("off", "on", "on-failure"):
         raise typer.BadParameter("--trace must be 'off', 'on' or 'on-failure'")
+    judged = judged_policy(project_dir, judged)
     console = Console(stderr=json_output)
     result = asyncio.run(
         run_verification(
@@ -128,7 +150,7 @@ def verify(
 def replay(
     project_dir: Path = DirOption,
     url: str | None = UrlOption,
-    judged: str = typer.Option("advisory", "--judged", help="LLM-judged criteria: advisory or block."),
+    judged: str | None = JudgedOption,
     trace: str = typer.Option("on-failure", "--trace", help="Playwright traces: off, on-failure or on."),
     json_output: bool = typer.Option(False, "--json", help="Print result.json to stdout."),
     open_report: bool = typer.Option(False, "--open", help="Open the HTML report when done."),
@@ -297,13 +319,15 @@ def _render_access(console: Console, access: AccessReport) -> None:
 
 
 def _resolve_contracts(store: ContractStore, refs: list[str], all_contracts: bool) -> list[Contract]:
-    try:
-        contracts = [store.load(ref) for ref in refs]
-        if all_contracts:
-            known = {c.id for c in contracts}
-            contracts.extend(c for c in store.list() if c.id not in known)
-    except ContractError as exc:
-        raise typer.BadParameter(str(exc)) from exc
+    """The contracts to verify. One that cannot be read ends the command (``cli/__init__.py`` says why, exit 3).
+
+    It used to be raised as a bad parameter: a usage box and exit 2, which a gate reads as "needs action",
+    for a file that was cut off.
+    """
+    contracts = [store.load(ref) for ref in refs]
+    if all_contracts:
+        known = {c.id for c in contracts}
+        contracts.extend(c for c in store.list() if c.id not in known)
     return contracts
 
 
@@ -556,8 +580,9 @@ def print_checklist(console: Console, contract: Contract, *, steps: bool = True)
 def contract_list(project_dir: Path = DirOption) -> None:
     """List the project's contracts and their approval status."""
     console = Console()
-    contracts = ContractStore(project_dir).list()
-    if not contracts:
+    # The ones that can be read are still listed: this is the command a person runs to see what is wrong.
+    contracts, unreadable = ContractStore(project_dir).readable()
+    if not contracts and not unreadable:
         console.print("[dim]No contracts yet. Create one with:[/] contexer contract draft \"<goal>\"")
         return
     colors = {"approved": "dim", "draft": "yellow", "modified": "red"}
@@ -567,6 +592,10 @@ def contract_list(project_dir: Path = DirOption) -> None:
             f"[{colors[c.status]}]{c.status:<9}[/] [bold]{escape(c.id)}[/] "
             f"[dim]{checks}/{len(c.criteria)} executable ·[/] {escape(c.goal.splitlines()[0] if c.goal else '')}"
         )
+    for problem in unreadable:
+        term.note(Console(stderr=True), "fail", escape(str(problem)))
+    if unreadable:
+        raise typer.Exit(code=3)
 
 
 @contract_app.command("show")
@@ -582,6 +611,43 @@ def contract_show(contract_id: str, project_dir: Path = DirOption) -> None:
         rows.append(("Approved", f"by {escape(a.by)} at {escape(a.at)} [dim]· sha256 {a.sha256[:12]}[/]"))
     term.fields(console, rows, indent=0)
     print_checklist(console, contract)
+
+
+@contract_app.command("remove")
+def contract_remove(
+    contract_id: str,
+    project_dir: Path = DirOption,
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask before removing a contract that was approved."),
+) -> None:
+    """Remove a contract. A draft is removed at once; a contract that was approved is asked about first."""
+    from contexer.cli.test_cli import is_interactive
+
+    console = Console()
+    store = ContractStore(project_dir)
+    try:
+        path = store.contract_file(contract_id)  # an id of this project; never a path
+    except ContractError as exc:
+        Console(stderr=True).print(f"[red]✗[/] {escape(str(exc))}")
+        raise typer.Exit(code=3) from exc
+    try:
+        contract = store.load(contract_id)
+        # What is lost with it, said before the question. A draft guards nothing yet.
+        was = {"draft": "", "approved": "is approved", "modified": "was approved and has changed since"}[contract.status]
+        count = f"{len(contract.criteria)} check{'' if len(contract.criteria) == 1 else 's'}"
+        losing = f"{contract_id} {was} ({count}): removing it takes that out of every replay." if was else ""
+    except ContractError as exc:
+        losing = f"{contract_id} cannot be read, so whether it was approved is not known: {exc}."
+    if losing and not yes:
+        console.print(escape(losing))
+        if not is_interactive():
+            term.note(console, "warn", "Nothing was removed: nobody is at the terminal to confirm. Pass --yes to remove it.")
+            raise typer.Exit(code=2)
+        if not typer.confirm("Remove it?", default=False):
+            console.print("Nothing was removed.")
+            return
+    store.remove(contract_id)
+    console.print(f"{term.mark('pass')} Removed [bold]{escape(contract_id)}[/] [dim]({escape(str(path))})[/]")
+    console.print("[dim]If the file was committed, commit its removal too, or the gate still replays it.[/]")
 
 
 @contract_app.command("approve")

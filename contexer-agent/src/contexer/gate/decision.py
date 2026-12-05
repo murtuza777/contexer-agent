@@ -12,6 +12,10 @@ The rules are deliberately fail-safe:
   (``goal_not_proven``);
 * LLM-judged criteria are advisory unless the policy says ``block``, because a
   noisy judge in a merge gate gets switched off;
+* under ``block`` a criterion with no check that no model judged is undecided,
+  so it blocks as ``needs_action``. No command gives the verifier a model today,
+  so that is every criterion with no check: before, ``block`` changed nothing,
+  and a criterion whose check was lost to a misspelt key passed as advice;
 * a check named in ``stale`` that fails is left out and listed. Only a run
   passes ``stale``: it replayed the earlier contracts before its first turn,
   so it knows which of their checks this change did not break. ``contexer
@@ -58,7 +62,12 @@ def decide(
             escalate("error", f"[{cid}] {outcome.error}")
             continue
         if require_approval and outcome.status == "draft":
-            escalate("needs_action", f"[{cid}] is a draft; approve it with `contexer contract approve {cid}`.")
+            # A draft nobody wants (a goal that was tried once) kept every later gate at "needs action".
+            escalate(
+                "needs_action",
+                f"[{cid}] is a draft; approve it with `contexer contract approve {cid}`, or remove it with "
+                f"`contexer contract remove {cid}`.",
+            )
         elif require_approval and outcome.status == "modified":
             escalate("needs_action", f"[{cid}] changed after it was approved; review and re-approve it.")
 
@@ -73,6 +82,16 @@ def decide(
         gating = 0
         for result in verification.criteria_results:
             counts_toward_gate = result.proven or (judged_policy == "block" and result.method == "judgment")
+            if judged_policy == "block" and not counts_toward_gate:
+                # No check ran and no model judged it: what is left is a match of keywords, which decides nothing.
+                gating += 1
+                counts["unverified"] += 1
+                escalate(
+                    "needs_action",
+                    f"[{cid}/{result.criterion_id}] has no check, and nothing judged it: with judged set to \"block\" a "
+                    "criterion with no check does not pass. Give it a check, or set judged to \"advisory\".",
+                )
+                continue
             if not counts_toward_gate:
                 counts["advisory"] += 1
                 continue

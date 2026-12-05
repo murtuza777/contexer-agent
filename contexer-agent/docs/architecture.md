@@ -204,7 +204,11 @@ there only because `langchain-anthropic` needs it.
 Each verdict carries its method: `proven` (`method == "assertion"`, executed
 in the browser), `LLM-judged` (`judgment`) or `heuristic` (keyword matching,
 confidence capped at 0.6). Only proven verdicts gate, plus judged ones when
-`[gate] judged = "block"`.
+`[gate] judged = "block"`. No command gives the verifier a model today, so a
+criterion with no check is always `heuristic`: advice by default, and under
+`block` undecided, which ends the gate "needs action" (exit 2) and names the
+criterion. `verify` and `replay` take the policy from `--judged`, then from
+`[gate] judged`.
 
 Gate outcome (`gate/decision.py`), most severe wins: `error` (the app or a
 step of Contexer failed) > `fail` (a gating check refuted) > `needs_action`
@@ -2242,7 +2246,7 @@ provider's bare error.
 | `[auth] url` | `/` | Where sign-in starts |
 | `[auth] steps`, `expect` | — | Sign-in steps and proof, in the check language |
 | `[compiler] provider`, `model` | from setup / keys | Drafting model; any catalog id |
-| `[gate] judged` | `advisory` | `block` makes LLM-judged refutations gate |
+| `[gate] judged` | `advisory` | `block`: a criterion with no check stops the gate (needs action) instead of being advice; read by `run`, `verify` and `replay` |
 | `[agent] name` | `claude-code` | `claude-code`, `codex`, `opencode`, `scripted` |
 | `[agent] model` | agent default | Agent model (`provider/model` for OpenCode) |
 | `[agent] max_repair_rounds` | 2 | Repair rounds after the first attempt |

@@ -247,6 +247,10 @@ def test(
     except ProjectConfigError as exc:
         term.note(console, "fail", f"[red]Could not test:[/] {escape(str(exc))}")
         raise typer.Exit(code=2) from None
+    # Before a model is built, the app started or anything spent. The tester is told what the approved
+    # contracts already check, and a contract that cannot be read used to end the command there, after the
+    # Intent agent's model call. The error is said by cli/__init__.py.
+    ContractStore(project).list()
     from contexer.cli.run_cli import run_budget
 
     # The same budget `contexer run` builds: the token limit, [agents] max_usd and the rates. The flag wins.

@@ -69,7 +69,7 @@ Besides the prompt, a request of Contexer's agents carries
 | `doctor` | no (lists models once, waiting at most 8 seconds, to say whether the provider answers and what is known about the configured model, and reads OpenRouter's free-request count; nothing is asked of the `claude-code` provider) | no | no | `cli/doctor_cli.py: environment_findings`, `_model_findings`, `ask_provider` |
 | `demo`, `demo --fix` | no | no | no (`--fix` replays a stored edit) | `cli/demo_cli.py: demo` |
 | `init`, `runs`, `restore` | no | no | no | `cli/init_cli.py`, `cli/runs_cli.py` |
-| `contract list`, `show`, `approve` | no | no | no | `cli/gate_cli.py` |
+| `contract list`, `show`, `approve`, `remove` | no | no | no | `cli/gate_cli.py` |
 | `contract draft GOAL` | yes | no | no | `cli/gate_cli.py: contract_draft` |
 | `verify GOAL` | yes | no | no | `cli/gate_cli.py: run_verification` |
 | `verify --contract/--all`, `replay` | no | no | no | `cli/gate_cli.py: run_verification` builds `Verifier(llm_provider=None)` |
