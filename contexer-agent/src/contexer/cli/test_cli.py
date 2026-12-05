@@ -101,6 +101,10 @@ class NoModelError(LLMError):
     """No model is configured for the agents."""
 
 
+# How to get one: the same words wherever a command stops for want of a model (`contexer test`, `contexer run`).
+GET_A_MODEL = "`contexer setup` to bring your own key, or set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY"
+
+
 def build_model(project: Path, provider: str | None = None, model: str | None = None, *, effort: str | None = None) -> BaseChatModel:
     """The chat model the agents run on: ``--provider``/``--model``, else the project's and the user's choice.
 
@@ -124,10 +128,7 @@ def build_model(project: Path, provider: str | None = None, model: str | None = 
     if not provider:
         chosen = compiler_llm(project)
         if chosen is None:
-            raise NoModelError(
-                "No model is configured. Run `contexer setup` to bring your own key, or set "
-                "ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY."
-            )
+            raise NoModelError(f"No model is configured. Run {GET_A_MODEL}.")
         provider, model = chosen.name, model or chosen.model
     choice = resolve_model(provider, model, config)
     record = require_tools(choice.spec.id, choice.model, api_key=choice.api_key, base_url=choice.base_url)

@@ -90,6 +90,33 @@ def test_an_agent_that_does_not_exist_is_said_in_the_form(project: Path) -> None
     assert "no-such-agent" in _assert_form(result.output, "Not started", 2)
 
 
+def test_a_goal_with_no_model_to_draft_its_checks_stops_before_the_app_starts_and_names_setup(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DX-20: before `contexer setup`, such a run started the app and a browser, saved checks from fixed rules
+    under "The model did not return usable checks", and asked for them to be approved. `contexer test` said it."""
+    from contexer.contract import ContractStore
+
+    def never(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the app was started for a run that cannot draft a check")
+
+    before = [c.id for c in ContractStore(project).list()]
+    with monkeypatch.context() as patched:
+        patched.setattr(run_cli, "open_app", never)
+        result = _run(project, tmp_path, "The page says hello")
+
+    assert result.exit_code == 2, result.output
+    out = _assert_form(result.output, "Not started", 2)
+    assert "no model is configured" in out and "contexer setup" in out
+    assert "ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY" in out  # the sentence `contexer test` uses
+    assert "Weak draft" not in out and "contract approve" not in out
+    assert [c.id for c in ContractStore(project).list()] == before and not (project / ".contexer" / "runs").exists()
+
+    # Checks that are already written need no model: the same project runs them.
+    again = _run(project, tmp_path, "--contract", CONTRACT_ID, "--yes")
+    assert "Not started" not in _plain(again.output)
+
+
 def test_opencode_with_no_model_to_build_with_is_refused_before_anything_is_drafted_or_spent(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

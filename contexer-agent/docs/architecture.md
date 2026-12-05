@@ -185,7 +185,11 @@ there only because `langchain-anthropic` needs it.
   (approved, but the content changed since). A modified contract never runs
   as approved.
 - **Ids**: `slugify` keeps up to 6 words without stop words (`"contract"` if
-  none); `ContractStore.unique_id` appends `-2`, `-3`.
+  none); `ContractStore.unique_id` appends `-2`, `-3`. A draft Contexer made
+  from the same goal that nobody approved is replaced by the next draft (its
+  id is given again), so trying a goal several times leaves one draft. A
+  contract somebody approved, one written by hand (`source` is `user`) and
+  one for another goal are never replaced.
 - **Approver**: `--by`, else `git config user.name`, else `USER`/`USERNAME`,
   else `unknown`. The issue flow records the approving GitHub login.
 

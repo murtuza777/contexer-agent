@@ -214,6 +214,28 @@ def test_verify_of_an_approved_contract_is_unchanged_even_when_rules_drafted_it(
     assert _decision(todo_app)["outcome"] == "pass" and _decision(todo_app)["reasons"] == []
 
 
+def test_drafting_or_verifying_the_same_goal_again_leaves_one_draft(todo_app: Path, monkeypatch: pytest.MonkeyPatch, fake_llm) -> None:
+    """DX-20: two runs, a `contract draft` and a `verify GOAL` of one goal left four contracts, numbered -2 to -4."""
+    from contexer.cli import gate_cli
+
+    heading = {"steps": [], "expect": [{"kind": "visible", "target": {"role": "heading", "name": "Todo"}}]}
+    reply = json.dumps({"summary": "todo", "acceptance_criteria": [{"id": "heading", "description": "The heading says Todo", "check": heading}]})
+    monkeypatch.setattr(gate_cli, "compiler_llm", lambda *_a, **_k: fake_llm(reply))
+    goal = "The page has a heading that says Todo"
+
+    for command in (("contract", "draft", goal), ("contract", "draft", goal), ("verify", goal)):
+        result = _invoke(*command, "--dir", str(todo_app))
+        assert result.exit_code == 0, result.output
+        drafts = [c for c in ContractStore(todo_app).list() if c.id != "todo-basics"]
+        assert [(c.id, c.status) for c in drafts] == [("page-has-heading-says-todo", "draft")]
+
+    # Once a person approved it, the next draft of that goal is a new contract: an approval is never overwritten.
+    ContractStore(todo_app).approve("page-has-heading-says-todo", by="tester")
+    assert _invoke("contract", "draft", goal, "--dir", str(todo_app)).exit_code == 0
+    ids = {c.id for c in ContractStore(todo_app).list()} - {"todo-basics"}
+    assert ids == {"page-has-heading-says-todo", "page-has-heading-says-todo-2"}
+
+
 def test_an_agent_without_credit_gets_a_way_forward(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     import shutil as _shutil
 
