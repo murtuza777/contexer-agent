@@ -396,9 +396,12 @@ always stopped on exit.
   names, and such an address is not proof that it is the app's (a proxy
   target, an API or a database tool started beside the app). It is tried only
   when all of this holds: the given port was tried alone for 30 s
-  (`_OWN_PORT_ALONE`, or half of `ready_timeout` when that is less); nothing
-  the server could have started listens on the given port, so an app that
-  listens and is still building is waited for; the words in front of the
+  (`_OWN_PORT_ALONE`, or half of `ready_timeout` when that is less); the app
+  is not building on the given port (it took the connection and has not
+  answered, or answers 5xx: it is waited for; a 404 or another 4xx outside
+  the ready set is an answer with no page, as from the API of a command that
+  starts an API and a front end together, and does not hold the announced
+  address back); the words in front of the
   address do not give it to something else (`_NOT_THE_APP`: an arrow, proxy,
   API, backend, studio, emulator and the like); and, on Windows and Linux, a
   process of the started tree is the one listening there
