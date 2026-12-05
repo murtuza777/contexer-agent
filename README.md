@@ -189,8 +189,13 @@ What is not proven yet:
 - **Set up inside an agent was run in Claude Code only**, not in Codex or
   OpenCode.
 - **The two-job issue workflow has not been run on GitHub.**
-- **One model was measured** for Contexer's agents (`gpt-5.4`). The effect of
-  a cheaper model per agent is a setting, and is not measured.
+- **Two models have been tried for Contexer's own agents:** `gpt-5.4` on the
+  benchmark, and the open DeepSeek V4.1 Flash on a real app, where it also
+  ran as the coding agent through OpenCode
+  ([field test](contexer-agent/docs/production/field-test-2026-12-02.md)).
+  On that app the checks Contexer drafted were too weak to prove the feature
+  until a person read them. A cheaper model per agent is a setting; its effect
+  on the benchmark is not measured.
 - **The checks of the recorded live runs were approved with `--yes`**, not
   read by a person first.
 - The budget cannot stop a coding agent in the middle of a turn, so one turn
