@@ -28,6 +28,8 @@ MAX_ANALYSIS_ATTEMPTS = 2
 # Below this share of executable criteria, a reply is retried: the rest would
 # fall back to LLM judgment of a static snapshot, which cannot see behaviour.
 MIN_CHECK_COVERAGE = 0.5
+# ``GoalAnalyzer.last_error`` when there was no model to ask: not a failure of one, and said differently.
+NO_DRAFTING_MODEL = "no drafting model is configured"
 
 CHECK_DSL_GUIDE = """\
 Each criterion should carry an executable "check" that a headless browser runs against the live app.
@@ -132,7 +134,7 @@ class GoalAnalyzer:
         goal nobody typed came from (a GitHub issue); such a goal is quoted as data.
         """
         best: GoalAnalysis | None = None
-        self.last_error = None if self.llm_provider else "no drafting model is configured"
+        self.last_error = None if self.llm_provider else NO_DRAFTING_MODEL
         for attempt in range(1, MAX_ANALYSIS_ATTEMPTS + 1) if self.llm_provider else ():
             try:
                 # First ask for JSON mode (routers drop it for models without support);

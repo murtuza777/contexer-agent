@@ -153,6 +153,67 @@ def test_a_rate_limited_draft_says_why_and_is_never_auto_approved(
     assert [c.status for c in drafts] == ["draft"]  # kept for review, not approved
 
 
+# -- `contexer verify "<goal>"` when no model drafted the checks (REL-29) ----------------------------------
+
+CART = "there is a shopping cart with a checkout button and three products"
+NOT_DRAFTED = "no model drafted checks for this goal"
+
+
+def _decision(project: Path) -> dict:
+    return json.loads((_latest_run(project) / "result.json").read_text(encoding="utf-8"))["decision"]
+
+
+def test_verify_goal_with_no_model_is_not_a_pass_and_names_setup(todo_app: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.cli import gate_cli
+
+    monkeypatch.setattr(gate_cli, "compiler_llm", lambda *_a, **_k: None)
+
+    result = _invoke("verify", CART, "--dir", str(todo_app))
+    out = " ".join(result.output.split())
+
+    assert result.exit_code == 2, result.output
+    assert "NEEDS ACTION" in out and "PASS" not in out
+    assert NOT_DRAFTED in out and "no drafting model is configured" in out and "contexer setup" in out
+    assert "The model did not return usable checks" not in out  # there was no model to return anything
+    assert "contexer contract approve" not in out  # approving checks from fixed rules is not the next step
+    decision = _decision(todo_app)
+    assert decision["outcome"] == "needs_action" and decision["verified"] == 1  # the page did load clean
+    assert NOT_DRAFTED in decision["reasons"][0] and "contexer setup" in decision["reasons"][0]
+
+
+def test_verify_goal_json_says_needs_action_when_the_model_cannot_be_reached(
+    todo_app: Path, monkeypatch: pytest.MonkeyPatch, fake_llm
+) -> None:
+    from contexer.cli import gate_cli
+    from contexer.llm.base import LLMNetworkError
+
+    down = "Network error communicating with Ollama (local): Connection error."
+    monkeypatch.setattr(gate_cli, "compiler_llm", lambda *_a, **_k: fake_llm(LLMNetworkError(down), LLMNetworkError(down)))
+
+    result = _invoke("verify", CART, "--dir", str(todo_app), "--json")
+
+    assert result.exit_code == 2, result.output
+    decision = json.loads(result.stdout)["decision"]
+    assert decision["outcome"] == "needs_action"
+    assert NOT_DRAFTED in decision["reasons"][0] and down.rstrip(".") in decision["reasons"][0]
+    assert "contexer doctor" in decision["reasons"][0]
+    assert _decision(todo_app) == decision  # the evidence on disk says the same
+
+
+def test_verify_of_an_approved_contract_is_unchanged_even_when_rules_drafted_it(todo_app: Path) -> None:
+    result = _invoke("verify", "--contract", "todo-basics", "--dir", str(todo_app))
+    assert result.exit_code == 0, result.output
+    assert _decision(todo_app)["outcome"] == "pass" and _decision(todo_app)["verified"] == 7
+
+    # A person read and approved these checks: where they came from is no longer the question.
+    store = ContractStore(todo_app)
+    store.save(store.load("todo-basics").model_copy(update={"source": "rules", "approval": None}))
+    store.approve("todo-basics", by="tester")
+    result = _invoke("verify", "--contract", "todo-basics", "--dir", str(todo_app))
+    assert result.exit_code == 0, result.output
+    assert _decision(todo_app)["outcome"] == "pass" and _decision(todo_app)["reasons"] == []
+
+
 def test_an_agent_without_credit_gets_a_way_forward(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     import shutil as _shutil
 

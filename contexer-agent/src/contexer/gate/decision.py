@@ -7,6 +7,9 @@ The rules are deliberately fail-safe:
   quiet pass;
 * a contract that is a draft, or was edited after approval, is not trusted
   until a person approves it;
+* a goal compiled into checks that do not test it (no model drafted them, or
+  nothing in the app shows what it asks) is not proven by the page loading
+  (``goal_not_proven``);
 * LLM-judged criteria are advisory unless the policy says ``block``, because a
   noisy judge in a merge gate gets switched off;
 * a check named in ``stale`` that fails is left out and listed. Only a run
@@ -98,3 +101,16 @@ def decide(
         advisory=counts["advisory"],
         stale=left_out,
     )
+
+
+def goal_not_proven(decision: GateDecision, reason: str) -> GateDecision:
+    """``decision`` for a goal that was just compiled into checks which do not test it: never a pass.
+
+    ``contexer verify "<goal>"`` asks no approval, so a draft counts as it is. When no model drafted it
+    the one check that gates is "the page loads without errors", which passes for any goal on any page
+    that loads. Seen on 0.9.0: "PASS: 1 verified", exit 0, for a shopping cart on a page that says
+    "Hello". ``reason`` says why nothing tests the goal and what to do; it comes first. What was seen
+    stays counted, and an outcome that is already worse stays.
+    """
+    outcome = decision.outcome if _SEVERITY[decision.outcome] > _SEVERITY["needs_action"] else "needs_action"
+    return decision.model_copy(update={"outcome": outcome, "reasons": [reason, *decision.reasons]})

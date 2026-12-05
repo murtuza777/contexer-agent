@@ -459,7 +459,13 @@ and a drafted check that names data the project lacks is sent back once.
 - **Fallback**: with no usable reply, simple rules produce a draft
   (`source = "rules"`): a runtime check, keyword criteria and visible-text
   checks for quoted text. `--yes` never approves such a draft, and the CLI
-  shows it as a "Weak draft".
+  shows it as a "Weak draft". `contexer verify "GOAL"` does not end as a pass
+  on one: its result is needs action (exit 2) with the reason "no model
+  drafted checks for this goal" and the next command, in the text and in
+  `--json` (`cli/gate_cli.py: goal_not_tested`, `gate/decision.py:
+  goal_not_proven`). The same holds when a model drafted and nothing is left
+  that tests the goal (`Contract.nothing_tests_the_goal`); that draft is not
+  saved.
 - **Parsing** (`llm/structured.py`): strip `<think>` blocks, try the first
   fenced block, then the whole text, then every `{` with `raw_decode`,
   preferring objects with the expected key. Invalid checks are dropped.
