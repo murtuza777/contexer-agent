@@ -10,7 +10,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from contexer.contract.coverage import hollow_checks
+from contexer.contract.coverage import hollow_checks, repeated_smoke_checks
 from contexer.crew.transcript import Masker
 from contexer.crew.untrusted import UNTRUSTED_RULE, quoted_goal, untrusted
 from contexer.llm.base import LLMProvider
@@ -358,11 +358,14 @@ def _without_hollow(analysis: GoalAnalysis) -> GoalAnalysis:
     """Take out the criteria whose check observes nothing of what they describe; their descriptions are kept apart.
 
     Code decides which (``contract/coverage.py: hollow_checks``). They are shown as not checked, never as checks.
+    A second smoke check of the same page load is taken out too, and is not kept apart: the first proves its claim.
     """
-    found = hollow_checks([(c.description, c.check) for c in analysis.acceptance_criteria])
-    if found:
+    described = [(c.description, c.check) for c in analysis.acceptance_criteria]
+    found = hollow_checks(described)
+    gone = {*found, *repeated_smoke_checks(described)}
+    if gone:
         analysis.unobservable = [c.description for position, c in enumerate(analysis.acceptance_criteria) if position in found]
-        analysis.acceptance_criteria = [c for position, c in enumerate(analysis.acceptance_criteria) if position not in found]
+        analysis.acceptance_criteria = [c for position, c in enumerate(analysis.acceptance_criteria) if position not in gone]
     return analysis
 
 

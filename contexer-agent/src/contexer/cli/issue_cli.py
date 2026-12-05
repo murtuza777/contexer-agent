@@ -179,7 +179,8 @@ def draft(
             drafting = compiler_llm(project)
             contract, preview, analyzer = _draft(console, project, store, issue_goal(issue), url, drafting, contract_id, origin)
             contract = contract.model_copy(update={"origin": origin})
-            store.save(contract)
+            if not contract.nothing_tests_the_goal():  # as `_draft` leaves it: what a build would refuse is not written
+                store.save(contract)
             note = ""
             if contract.source == "rules":
                 reason = f" ({analyzer.last_error})" if analyzer.last_error else ""
