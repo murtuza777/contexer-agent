@@ -9,8 +9,10 @@ restore, replay, issue, models and bench. Those render through ``cli/term.py``.
 from __future__ import annotations
 
 import sys
+from typing import Any
 
 import typer
+from typer.core import TyperGroup
 
 from contexer import __version__
 
@@ -27,12 +29,35 @@ def _configure_terminal_encoding() -> None:
 
 
 
+class _Commands(TyperGroup):
+    """Every command, with one place where a contract that cannot be read is said.
+
+    Most commands read the project's contracts (``run`` and ``test`` to replay or name the others), and a
+    file that was cut off, or a ``.contexer`` that is a file, ended each of them in a traceback. Here it is
+    the error's own sentence, what to do next, and exit code 3: the gate's "error", not a verdict on the app.
+    """
+
+    def invoke(self, ctx: Any) -> Any:
+        from contexer.contract import ContractError
+
+        try:
+            return super().invoke(ctx)
+        except ContractError as exc:
+            from rich.console import Console
+
+            from contexer.cli import term
+
+            term.error(Console(stderr=True), "Stopped", str(exc), exc.next_step, 3)
+            raise typer.Exit(code=3) from None
+
+
 # ---------------------------------------------------------------------------
 # Typer application
 # ---------------------------------------------------------------------------
 
 app = typer.Typer(
     name="contexer",
+    cls=_Commands,
     help=(
         "Proof that your coding agent is done: Contexer turns a goal into checks you approve, has your agent "
         "build it, and proves every check in a real browser. New here? Run `contexer setup`, then `contexer demo`."

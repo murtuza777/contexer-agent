@@ -99,6 +99,7 @@ from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
 from contexer.graph.turn_events import TurnEvents
 from contexer.intent.store import IntentSpec
+from contexer.llm.chat import model_failed
 from contexer.verification.verifier import Verifier
 
 Node = Callable[[LoopState], Awaitable[dict[str, Any]]]
@@ -170,12 +171,15 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             updates.update(guard=ctx.recapture_guard(), terminal="needs_human", reason=_no_check_tests_the_goal(ctx, parts, state))
             return updates
         if existing is None and not any(c.check for c in criteria):
-            updates.update(
-                guard=ctx.recapture_guard(),
-                terminal="needs_human",
-                reason="The Intent agent drafted no check that can be executed, so nothing says what done means. "
-                "Write the goal more concretely, or write a contract by hand.",
+            reason = (
+                "The Intent agent drafted no check that can be executed, so nothing says what done means. "
+                "Write the goal more concretely, or write a contract by hand."
             )
+            if result.status == "model_error":
+                # The model was never heard from (not running, a wrong address, a refused key): rewriting the goal
+                # would change nothing, so the reason names the model and where it is.
+                reason = f"No check was drafted, and the goal is not why. {model_failed(intent_model, result.error)}"
+            updates.update(guard=ctx.recapture_guard(), terminal="needs_human", reason=reason)
             return updates
 
         if existing is None:

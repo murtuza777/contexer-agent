@@ -66,10 +66,10 @@ Besides the prompt, a request of Contexer's agents carries
 | --- | --- | --- | --- | --- |
 | `setup` | One test request: "Reply with the single word: ok". When neither the provider's model list nor Contexer's own table says whether the model can call tools, one more exchange of two requests through the agents' client: "Use the add_numbers tool to add 19 and 23, then tell me the sum in one short sentence", then the tool's result. `--no-test` skips both | no | no | `llm/discovery.py: try_model`, `llm/chat.py: check_tool_calling`, `cli/setup_cli.py: _capabilities` |
 | `models` | no (lists the provider's models) | no | no | `cli/setup_cli.py: models` |
-| `doctor` | no (lists models, to show what is known about the configured one, and reads OpenRouter's free-request count) | no | no | `cli/doctor_cli.py: environment_findings`, `_model_findings` |
+| `doctor` | no (lists models once, waiting at most 8 seconds, to say whether the provider answers and what is known about the configured model, and reads OpenRouter's free-request count; nothing is asked of the `claude-code` provider) | no | no | `cli/doctor_cli.py: environment_findings`, `_model_findings`, `ask_provider` |
 | `demo`, `demo --fix` | no | no | no (`--fix` replays a stored edit) | `cli/demo_cli.py: demo` |
 | `init`, `runs`, `restore` | no | no | no | `cli/init_cli.py`, `cli/runs_cli.py` |
-| `contract list`, `show`, `approve` | no | no | no | `cli/gate_cli.py` |
+| `contract list`, `show`, `approve`, `remove` | no | no | no | `cli/gate_cli.py` |
 | `contract draft GOAL` | yes | no | no | `cli/gate_cli.py: contract_draft` |
 | `verify GOAL` | yes | no | no | `cli/gate_cli.py: run_verification` |
 | `verify --contract/--all`, `replay` | no | no | no | `cli/gate_cli.py: run_verification` builds `Verifier(llm_provider=None)` |

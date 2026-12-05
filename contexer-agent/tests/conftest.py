@@ -117,6 +117,11 @@ def _isolated_user_settings(tmp_path_factory: pytest.TempPathFactory, monkeypatc
 
     asked = capabilities._catalogue_row
     monkeypatch.setattr(capabilities, "_catalogue_row", lambda *a, **k: asked(*a, **k) if (len(a) > 4 and a[4]) or k.get("transport") else None)
+    # And for `contexer doctor` asking whether the provider answers: not asked, unless the test brings a transport.
+    from contexer.cli import doctor_cli
+
+    ask = doctor_cli.ask_provider
+    monkeypatch.setattr(doctor_cli, "ask_provider", lambda choice, transport=None: ask(choice, transport) if transport else None)
     saved = dict(os.environ)
     yield
     os.environ.clear()

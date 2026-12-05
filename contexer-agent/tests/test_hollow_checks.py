@@ -539,6 +539,21 @@ def test_contract_draft_keeps_the_real_checks_and_lists_the_hollow_one_apart(tmp
     assert stored.unobservable_lines() == [SCANNING]
 
 
+def test_verify_goal_is_not_a_pass_for_a_goal_no_check_tests_and_saves_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_llm: Any) -> None:
+    """The same rule in `contexer verify GOAL` (REL-29): the one page load left would have read "PASS: 1 verified"."""
+    project = _todo(tmp_path)
+    monkeypatch.setattr(gate_cli, "compiler_llm", lambda *_a, **_k: fake_llm(_reply(*_the_three())))
+
+    result = CliRunner().invoke(cli, ["verify", GOAL, "--dir", str(project)])
+    out = _plain(result.output)
+
+    assert result.exit_code == 2, result.output
+    assert "NEEDS ACTION" in out and "PASS" not in out
+    assert "about something a browser check cannot observe" in out and HISTORY.rstrip(".") in out
+    assert "do this work without Contexer" in out and "contexer contract approve" not in out
+    assert ContractStore(project).list() == []
+
+
 def test_a_run_with_no_model_for_its_own_agents_refuses_the_same_goal_before_approval(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, crew: Any, fake_llm: Any
 ) -> None:
