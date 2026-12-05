@@ -816,10 +816,12 @@ when there are other approved contracts and no baseline yet, `plan` leads to
   start the app (`[app] start`, or the app's folder): code cannot tell an
   app the first turn will create from Contexer started in the wrong folder.
 - **A check must observe what it describes.** Code decides which checks
-  are hollow (`contract/coverage.py: hollow_checks`): one that expects
-  only `no_errors` under a description that names no error, a second
-  smoke check of the same page load under other words, or every check
-  being the same page load under different descriptions. A hollow draft
+  are hollow (`contract/coverage.py: hollow_checks`), and only a bare
+  page load can be: one that expects only `no_errors` under a description
+  that is not about the page loading or about errors, or every check
+  being the same page load under different descriptions. A check with a
+  step that acts on the page is never hollow, and a second smoke check of
+  the same page load is dropped without being set aside. A hollow draft
   goes back to the Intent agent once with the invalid ones
   (`crew/intent.py`); what is still hollow, and what the agent lists as
   `not_checkable`, is kept in the contract as `unobservable`, shown apart

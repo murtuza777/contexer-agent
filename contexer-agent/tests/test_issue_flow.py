@@ -241,3 +241,25 @@ def test_a_dollar_budget_an_issue_build_could_not_keep_is_refused_before_anythin
     assert fake.pulls == []
     assert (root / "app.js").read_text(encoding="utf-8") == COUNT_BUG_JS  # no turn was run
     assert not (root / ".contexer" / "contracts" / "todo-basics.json").exists()  # and nothing was approved
+
+
+def test_a_draft_no_check_of_which_tests_the_issue_is_posted_with_the_reason_and_not_written_to_the_project(
+    github, monkeypatch, fake_llm
+) -> None:
+    """`_draft` leaves such a contract unwritten on purpose (cli/run_cli.py); the issue command must not write it after all."""
+    fake, root = github
+    loads = {"steps": [{"action": "goto", "value": "/"}], "expect": [{"kind": "no_errors"}]}
+    criteria = [
+        {"id": "history-clean", "description": "Repository history no longer contains the exposed credentials", "check": loads},
+        {"id": "secrets-rotated", "description": "Previously committed credentials are rotated", "check": loads},
+    ]
+    reply = json.dumps({"summary": "secrets", "acceptance_criteria": criteria})
+    monkeypatch.setattr("contexer.cli.run_cli.crew_model", lambda *_a, **_k: None)
+    monkeypatch.setattr("contexer.cli.issue_cli.compiler_llm", lambda _project: fake_llm(reply))
+
+    result = CliRunner().invoke(app, ["issue", "draft", "7", "--dir", str(root)])
+
+    assert result.exit_code == 0, result.output
+    body = fake.comments[0]["body"]
+    assert "No check is left that tests this issue" in body and "Previously committed credentials are rotated" in body
+    assert ContractStore(root).list() == []
