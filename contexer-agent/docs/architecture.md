@@ -959,6 +959,17 @@ when there are other approved contracts and no baseline yet, `plan` leads to
   `.cache/`, `dist/`, `coverage/`, `.venv/`, `venv/`, `__pycache__/`, `*.log`.
   The project's own `.gitignore` files apply too, so `.env` is never
   snapshotted or restored.
+- The work tree is the project folder, so the snapshot repository reads only
+  the ignore files inside it. At each snapshot the person's own repository,
+  when the project is in one, is asked what it ignores in the project folder
+  (`_ignored_by_repository`: `ls-files --others --ignored --exclude-standard
+  --directory` there, 60 seconds at most, with no program its settings name),
+  and the answers join the frozen excludes. That covers a `.gitignore` above
+  a project that is a folder of a larger repository, and `.git/info/exclude`.
+  A folder is left out whole only when a rule names it (`check-ignore`); a
+  folder that merely holds ignored files still takes the run's new files.
+  The first time, what an earlier snapshot repository recorded of those
+  paths is forgotten (`rm --cached`), not deleted.
 - `snapshot(ref)`: `add --all`, `write-tree`, `commit-tree` (no parent), and
   `update-ref refs/contexer/<ref>`.
 - `restore(commit)`: index the current state first (so files created since
@@ -1760,7 +1771,12 @@ tampered or cancelled, and only when files changed:
 2. `git add --all -- <changed files> <contract file>`: exactly the files the
    run changed (from the shadow diff) plus the approved contract, unless the
    project's `.gitignore` ignores it. Monorepo projects use paths from the
-   repository root. The user's other untracked files stay out.
+   repository root. The user's other untracked files stay out. A changed
+   file the repository ignores (`check-ignore`, the whole repository's
+   rules) is left out and named in the note; when it ignores all of them,
+   the hand-off stops before the branch is made. When `git add` fails, the
+   index is reset, the checkout goes back to the base branch and the new
+   branch is deleted (`_back_to_base`).
 3. Commit with the goal as subject (cut at a word boundary, 72 characters) and
    the proof in the body, as one line. It says "all N checks" only when every
    check was proven; otherwise the count out of the total and what stands

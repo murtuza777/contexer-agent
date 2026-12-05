@@ -22,7 +22,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from contexer.procutil import run_to_the_end
+from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
 
 SHADOW_DIR = Path(".contexer") / "shadow.git"
 
@@ -66,6 +66,8 @@ DEFAULT_EXCLUDES = (
 # Paths git ignored at some snapshot of this project. Once here, a path stays out of every later snapshot.
 _FROZEN_FILE = "contexer-frozen"
 _MAX_FROZEN = 5000
+# There once the person's own repository has been asked what it ignores (``_freeze_ignored``).
+_ASKED_FILE = "contexer-asked-repository"
 # What a run may be called where its snapshots are listed or dropped: one ref-name component, nothing git reads as a pattern.
 _RUN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 _PRUNE_PROGRAM = "gc.recentObjectsHook"
@@ -254,11 +256,67 @@ class ShadowRepo:
         self._refresh_excludes(known)
         listed = self._git("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
         now = {_as_pattern(path) for path in listed.split("\0") if path}
-        if now <= known or len(known) >= _MAX_FROZEN:
-            return
-        frozen = sorted(known | now)[:_MAX_FROZEN]
-        frozen_file.write_text("\n".join(frozen) + "\n", encoding="utf-8")
-        (info / "exclude").write_text("\n".join([*DEFAULT_EXCLUDES, *frozen]) + "\n", encoding="utf-8")
+        above = self._ignored_by_repository()
+        now |= {_as_pattern(path) for path in above or ()}
+        if not (now <= known or len(known) >= _MAX_FROZEN):
+            frozen = sorted(known | now)[:_MAX_FROZEN]
+            frozen_file.write_text("\n".join(frozen) + "\n", encoding="utf-8")
+            (info / "exclude").write_text("\n".join([*DEFAULT_EXCLUDES, *frozen]) + "\n", encoding="utf-8")
+        if above is not None and not (info / _ASKED_FILE).is_file():
+            # A snapshot repository made before the person's repository was asked may hold these files already.
+            # Forgotten once, not deleted: a file the run itself made and then ignored stays in its snapshots.
+            for start in range(0, len(above), 200):
+                named = [f":(literal){path}" for path in above[start : start + 200]]
+                self._git("rm", "--cached", "-r", "--force", "--quiet", "--ignore-unmatch", "--", *named)
+            (info / _ASKED_FILE).write_text("", encoding="utf-8")
+
+    def _ignored_by_repository(self) -> list[str] | None:
+        """What the person's own repository ignores in the project folder; None when there is none to ask.
+
+        The snapshot repository reads the ignore files inside the project and no others. In a project that
+        is a folder of a larger repository, the ``.gitignore`` above it and that repository's
+        ``.git/info/exclude`` were never seen. Seen with a build folder and a local secrets file ignored at
+        the top: both were in the run's diff, went to a model with it, and stopped the hand-over at `git add`.
+
+        None too when the project folder itself is ignored there (a demo in a scratch folder): git has
+        no answer for that, and the repository's rules say nothing about the files inside.
+        """
+        listed = self._ask_repository("ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+        if listed is None:
+            return None
+        paths = [path for path in listed.split("\0") if path and not path.startswith(".contexer/")]
+        folders = [path for path in paths if path.endswith("/")]
+        # Git names a folder too when every file in it is ignored one by one, and then names those files as
+        # well. Only a folder that a rule names is left out whole: a file the agent adds to the other is the run's.
+        by_rule = set((self._ask_repository("check-ignore", "--stdin", "-z", given="\0".join(folders)) or "").split("\0")) if folders else set()
+        return [
+            path
+            for path in paths
+            if not path.endswith("/") or path in by_rule or not any(other != path and other.startswith(path) for other in paths)
+        ]
+
+    def _ask_repository(self, *args: str, given: str | None = None) -> str | None:
+        """What git prints in the person's own repository, which is only read; None when it fails or there is none.
+
+        The coding agent can write to that repository's settings, so no program they name is started
+        (``_NO_PROGRAMS``), and the repository's tokens are not in the environment.
+        """
+        env = {name: value for name, value in os.environ.items() if name not in REPOSITORY_TOKENS}
+        try:
+            proc = run_to_the_end(
+                ["git", *_NO_PROGRAMS, *args],
+                cwd=self.work_tree,
+                env=env,
+                input=given,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return proc.stdout if proc.returncode == 0 else None
 
     def _stage(self) -> None:
         """Put the files as they are now into the index, except what is left out."""
