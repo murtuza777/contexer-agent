@@ -18,7 +18,11 @@ goal would be tested differently. Code keeps the rest in its own hands:
 * the sentences the goal states in quotes are compared with what the checks
   expect (``contract/coverage.py``). The ones no check expects go back to the
   agent once, by name; what is still expected by nothing is reported as
-  unchecked, with the agent's reason as its opinion.
+  unchecked, with the agent's reason as its opinion;
+* a draft check that observes nothing of what it describes
+  (``contract/coverage.py: hollow_checks``) goes back with the invalid ones.
+  What is still hollow, or left out, is not a check: its description is
+  reported as not checked, with whatever the agent itself said cannot be.
 """
 
 from __future__ import annotations
@@ -33,8 +37,8 @@ from urllib.parse import urlsplit
 from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, Field, ValidationError
 
-from contexer.contract.coverage import normalised, unchecked_sentences
-from contexer.contract.models import Unchecked, slugify
+from contexer.contract.coverage import hollow_checks, normalised, unchecked_sentences
+from contexer.contract.models import Unchecked, Unobservable, slugify
 from contexer.crew.base import AgentResult, AgentSpec, AgentStatus, run_agent
 from contexer.crew.budget import Budget
 from contexer.crew.context_sources import ContextSource, quoted_sources
@@ -75,6 +79,9 @@ class IntentDraft(BaseModel):
     assumptions: list[str] = Field(default_factory=list)
     checks: list[DraftCheck] = Field(default_factory=list)
     remove_checks: list[str] = Field(default_factory=list, description="Ids of draft checks a correction makes wrong.")
+    not_checkable: list[str] = Field(
+        default_factory=list, description="Parts of the goal nothing in the running app shows, one line each. No check for these."
+    )
 
 
 class _FixedChecks(BaseModel):
@@ -104,6 +111,8 @@ class IntentResult:
     dropped: list[tuple[str, str]] = field(default_factory=list)
     # Sentences the goal states in quotes that no check expects, after the agent was told of them once.
     unchecked: list[Unchecked] = field(default_factory=list)
+    # Parts of the goal that are not checked: a check drafted for each observed nothing of it, or the agent said none can.
+    unobservable: list[Unobservable] = field(default_factory=list)
     status: AgentStatus = "ok"
     steps: int = 0
     tokens_in: int = 0
@@ -186,6 +195,15 @@ async def run_intent(
     result.questions = questions
 
     valid, invalid = _validated(draft.checks, data_names)
+    updating, removed = bool(correction), set(draft.remove_checks)
+    # A check that observes nothing of what it describes is sent back like an invalid one. It is judged among
+    # the checks the feature would have: whether every check is the same one is a fact about all of them.
+    hollow = _hollow(_merge(existing, valid, removed, updating=updating))
+    aside = {check_id: check.description for check_id, (check, _why) in hollow.items()}
+    valid = [c for c in valid if c.id not in hollow]
+    invalid += [
+        (check_id, check.check.model_dump(mode="json", exclude_none=True), _why_hollow(check, why)) for check_id, (check, why) in hollow.items()
+    ]
     # A check that opens an address nobody gave is sent back like an invalid one. If it comes back the
     # same (a page that does not exist yet has no link to click), it is kept and the guess is said.
     known = _known_addresses(" ".join([goal, spec.goal, *(c.text for c in spec.corrections)]), ui_snapshot, existing)
@@ -211,8 +229,9 @@ async def run_intent(
         fixed_valid, still_invalid = _validated(fixed, data_names)
         valid += fixed_valid
         answered = {c.id for c in fixed}
-        result.dropped = [(check_id, why) for check_id, _raw, why in still_invalid if check_id not in guessed]
-        result.dropped += [(check_id, why) for check_id, _raw, why in invalid if check_id not in answered and check_id not in guessed]
+        told = {*guessed, *hollow}  # neither is reported as invalid: a guess is kept, a hollow check is listed as not checked
+        result.dropped = [(check_id, why) for check_id, _raw, why in still_invalid if check_id not in told]
+        result.dropped += [(check_id, why) for check_id, _raw, why in invalid if check_id not in answered and check_id not in told]
         valid += [check for check_id, (check, _address) in guessed.items() if check_id not in {c.id for c in fixed_valid}]
         still_guessed = [
             f"The check '{c.id}' opens {address}, which is a guess: neither the goal nor the app's page gave that address."
@@ -229,7 +248,10 @@ async def run_intent(
         if still_guessed:
             result.spec = result.spec.model_copy(update={"assumptions": _merged(result.spec.assumptions, still_guessed)})
 
-    result.checks = _merge(existing, valid, set(draft.remove_checks), updating=bool(correction))
+    # Code judges what came back: what is still hollow, or was left out, is not a check.
+    result.checks = _without_hollow(_merge(existing, valid, removed, updating=updating), aside)
+    said = [_capped(" ".join(line.split())) for line in draft.not_checkable][:MAX_BEHAVIOURS]
+    result.unobservable = [Unobservable(description=line) for line in _merged(list(aside.values()), said)]
 
     # What the goal states in quotes and no check expects goes back once, by name. Code compares the two
     # texts before and after; the agent's part is to write the missing checks, or to say why it cannot.
@@ -258,7 +280,8 @@ async def run_intent(
             ]
             if guesses:
                 result.spec = result.spec.model_copy(update={"assumptions": _merged(result.spec.assumptions, guesses)})
-            result.checks = _merge(result.checks, added, set(), updating=True)
+            result.checks = _without_hollow(_merge(result.checks, added, set(), updating=True), aside)
+            result.unobservable = [Unobservable(description=line) for line in _merged(list(aside.values()), said)]
             reasons = {normalised(u.sentence).strip('"'): _capped(" ".join(u.reason.split())) for u in again.output.uncheckable}
     result.unchecked = [
         Unchecked(sentence=sentence, reason=reasons.get(sentence, "")) for sentence in _unexpected(result.spec, result.checks)
@@ -275,6 +298,34 @@ def _add_usage(result: IntentResult, again: AgentResult) -> None:
     result.model = again.model or result.model
     if again.cost_usd is not None:
         result.cost_usd = (result.cost_usd or 0.0) + again.cost_usd
+
+
+def _hollow(checks: Sequence[SavedCheck]) -> dict[str, tuple[SavedCheck, str]]:
+    """The draft checks among ``checks`` that observe nothing of what they describe: by id, each with why.
+
+    A check a replay confirmed is evidence of what the app did, and is not judged here.
+    """
+    drafts = [c for c in checks if c.source != "confirmed"]
+    found = hollow_checks([(c.description, c.check) for c in drafts])
+    return {drafts[position].id: (drafts[position], why) for position, why in found.items()}
+
+
+def _why_hollow(check: SavedCheck, why: str) -> str:
+    """What the agent is told about a hollow check. The round is a new conversation, so the description is said again."""
+    return (
+        f'it is described as "{check.description}", and {why}. Give it steps and expectations that observe that in the '
+        "running app (a text, a count, a state, a response), or leave it out if nothing in the app shows it"
+    )
+
+
+def _without_hollow(checks: list[SavedCheck], aside: dict[str, str]) -> list[SavedCheck]:
+    """``checks`` without the hollow ones. ``aside`` (id -> description) gains each of them, and loses a check that is real now."""
+    still = _hollow(checks)
+    kept = [c for c in checks if c.id not in still]
+    for check in kept:
+        aside.pop(check.id, None)
+    aside.update({check_id: check.description for check_id, (check, _why) in still.items()})
+    return kept
 
 
 def _unexpected(spec: IntentSpec, checks: Sequence[SavedCheck]) -> list[str]:

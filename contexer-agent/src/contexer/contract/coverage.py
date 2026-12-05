@@ -12,12 +12,15 @@ that text, whole: a template, a regular expression, the sentence without its ful
 expectation that the text is gone do not count. What is reported here is sent back to the Intent
 agent once (``crew/intent.py``), and what is still unexpected after that is named wherever the checks
 are shown.
+
+The other question code answers here is whether a check observes anything of what its description
+claims (``hollow_checks``). A check that does not is not offered as a check.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 from contexer.verification.checks import Check, Expectation, Locator
 
@@ -73,6 +76,95 @@ def unchecked_sentences(goal: str, checks: Iterable[Check | None]) -> list[str]:
     """The quoted sentences of ``goal`` that no check expects. A criterion with no check expects nothing."""
     required = [text for check in checks if check is not None for text in required_texts(check)]
     return [sentence for sentence in quoted_sentences(goal) if not any(sentence in text for text in required)]
+
+
+# What a description must name for a check that expects only ``no_errors`` to be a check of that description.
+_SAYS_NO_ERRORS = re.compile(
+    r"\b(?:errors?|exceptions?|crash(?:es|ed|ing)?|throws?|thrown|loads?|loaded|loading|renders?|rendered|rendering)\b", re.IGNORECASE
+)
+ONLY_NO_ERRORS = "it expects only no_errors, which shows that the page raised no error and nothing of what its description says"
+SAME_SMOKE_CHECK = (
+    "it is the same page load expecting no_errors as an earlier check, under a different description: one page load "
+    "is one smoke check, whatever it is called"
+)
+SAME_PAGE_LOAD = (
+    "it is the same page load with the same expectations as every other check, under a different description: one "
+    "observation cannot prove several different claims"
+)
+
+
+def only_no_errors(check: Check) -> bool:
+    """True when ``check`` expects nothing but ``no_errors``: all it can show is that the app raised no error."""
+    return all(expectation.kind == "no_errors" for expectation in check.expect)
+
+
+def observes_nothing(checks: Iterable[Check | None]) -> bool:
+    """True when none of ``checks`` expects more than the absence of errors. True for no checks at all."""
+    return all(check is None or only_no_errors(check) for check in checks)
+
+
+def hollow_checks(described: Sequence[tuple[str, Check | None]]) -> dict[int, str]:
+    """The hollow checks of one contract: the position of each in ``described``, and why it is hollow.
+
+    ``described`` is every criterion of the contract as (description, check). A check is hollow when
+    nothing in it observes what its description claims, in the senses code can decide with no model:
+
+    1. Every expectation it has is ``no_errors`` (or it has none), whatever its steps are, and its
+       description does not say that this is what it checks. ``no_errors`` shows that the page loaded
+       and raised no exception and logged no error. A description says so when it names an error, an
+       exception, a crash, something thrown, or the page loading or rendering: "The app loads without
+       console errors" over such a check is an honest smoke check and is kept. "Credentials are
+       rotated" over the same check is hollow.
+    2. It is an honest smoke check by rule 1, it only loads a page (no step acts on an element), and
+       an earlier check of the contract is the same check under a different description. One page
+       load is one smoke check: the first is kept, and calling the others "... without errors" does
+       not make them checks. Smoke checks that load different pages are all kept.
+    3. Leaving the smoke checks aside, the contract has two or more checks, every one of them is the
+       same page load (the same check, with no step that acts on an element), and their descriptions
+       differ. One observation cannot prove several different claims, and code cannot say which of
+       them it proves, so it counts for none.
+
+    "The same check" is the same steps, expectations, signed in or out, and starting data. Descriptions
+    that differ only in case or spacing are one description said twice, not two claims.
+
+    Not hollow: a criterion with no check (one a person judges; it claims no proof), and checks that
+    share steps which act on the page. Two behaviours of one flow ("Adding a task shows it", "Clicking
+    Add works") are often drafted with the same fill, click and expectation, and that flow observes both.
+
+    Seen in a real run: a goal about git history, rotated credentials and secret scanning came back as
+    three checks that each opened "/" and expected ``no_errors``. On a running app, a turn that changed
+    nothing would have ended "3 of 3 checks proven".
+    """
+    found: dict[int, str] = {}
+    smoke: list[int] = []
+    others: list[int] = []
+    for position, (description, check) in enumerate(described):
+        if check is None:
+            continue
+        if not only_no_errors(check):
+            others.append(position)
+        elif not _SAYS_NO_ERRORS.search(description):
+            found[position] = ONLY_NO_ERRORS
+        elif _only_loads(check) and any(_same_load_other_words(described[earlier], described[position]) for earlier in smoke):
+            found[position] = SAME_SMOKE_CHECK
+        else:
+            smoke.append(position)
+    if len(others) >= 2:
+        first = described[others[0]]
+        same = all(described[position][1] == first[1] for position in others)
+        if same and first[1] is not None and _only_loads(first[1]) and any(_same_load_other_words(first, described[position]) for position in others):
+            found.update(dict.fromkeys(others, SAME_PAGE_LOAD))
+    return found
+
+
+def _only_loads(check: Check) -> bool:
+    """True when no step of ``check`` acts on an element of the page: it opens a page, waits, or does nothing."""
+    return all(step.target is None for step in check.steps)
+
+
+def _same_load_other_words(a: tuple[str, Check | None], b: tuple[str, Check | None]) -> bool:
+    """True when ``a`` and ``b`` are the same check under descriptions that differ in more than case or spacing."""
+    return a[1] == b[1] and normalised(a[0]).lower() != normalised(b[0]).lower()
 
 
 def _named(target: Locator | None) -> list[str]:

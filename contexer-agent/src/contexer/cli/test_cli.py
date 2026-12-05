@@ -44,7 +44,8 @@ from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.cli import term
 from contexer.cli.gate_cli import DirOption, UrlOption
 from contexer.contract import ContractStore
-from contexer.contract.models import UNCHECKED_HEADING, utc_now
+from contexer.contract.coverage import observes_nothing
+from contexer.contract.models import UNCHECKED_HEADING, UNOBSERVABLE_HEADING, cannot_observe, utc_now
 from contexer.crew import challenger as challenger_agent
 from contexer.crew import diagnoser as diagnoser_agent
 from contexer.crew import intent as intent_agent
@@ -505,6 +506,11 @@ class _Job:
                 spec, checks = await self._understand(spec, checks, intent_model, await browser.snapshot(), correction, assume)
             self.intents.save(spec)
             self.intents.save_checks(spec.id, checks)
+            if result.unobservable and observes_nothing(c.check for c in checks):
+                # Before the Tester is paid: it would use an app that shows nothing of what this goal is about.
+                result.outcome = "could_not_test"
+                result.tester_error = cannot_observe(result.unobservable, "The tester was not started.").rstrip(".")
+                return
             skills = SkillStore(self.project).matching(spec.as_text()) if self.use_skills else []
             existing = [
                 criterion.description
@@ -692,6 +698,7 @@ class _Job:
             )
         self._spent("intent", first)
         spec, checks, dropped, unchecked = first.spec, first.checks, list(first.dropped), first.unchecked
+        unobservable = [u.description for u in first.unobservable]
         if first.status != "ok":
             term.note(
                 self.console,
@@ -718,6 +725,10 @@ class _Job:
             self._spent("intent", second)
             # Asked once: whatever the agent would ask now is left for `--correct`.
             spec, checks, dropped, unchecked = second.spec, second.checks, dropped + list(second.dropped), second.unchecked
+            # What the first draft set aside stays named unless the second one has a check for it.
+            described = {c.description for c in checks}
+            both = [*unobservable, *(u.description for u in second.unobservable)]
+            unobservable = [d for d in dict.fromkeys(both) if d not in described]
 
         changed = [b for b in spec.behaviours if b not in written]
         if changed:
@@ -732,6 +743,10 @@ class _Job:
             # The drafts are where the Tester starts, so this is about the drafts: it may still find these on the page.
             term.section(self.console, UNCHECKED_HEADING.rstrip(":"), "no draft check expects these sentences")
             term.bullets(self.console, [escape(u.line()) for u in unchecked])
+        if unobservable:
+            term.section(self.console, UNOBSERVABLE_HEADING, "no draft check is kept for these")
+            term.bullets(self.console, [escape(line) for line in unobservable])
+        self.result.unobservable = unobservable
         if dropped:
             term.note(self.console, "warn", f"{len(dropped)} draft check(s) were not valid and were dropped.")
         self.result.dropped_checks = [f"{check_id}: {why}" for check_id, why in dropped]

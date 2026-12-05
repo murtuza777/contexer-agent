@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import ValidationError
 
 from contexer.contract import Contract
-from contexer.contract.models import UNCHECKED_HEADING
+from contexer.contract.models import UNCHECKED_HEADING, UNOBSERVABLE_HEADING
 from contexer.gate.models import RunResult
 from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
 
@@ -264,6 +264,9 @@ def draft_comment(
     left_out = contract.unchecked_lines()
     if left_out:  # what approving these checks leaves out of the goal
         lines += ["", UNCHECKED_HEADING, "", *[f"- {_md(line)}" for line in left_out]]
+    not_checked = contract.unobservable_lines()
+    if not_checked:  # never checks: approving the table above claims none of these
+        lines += ["", f"{UNOBSERVABLE_HEADING}:", "", *[f"- {_md(line)}" for line in not_checked]]
     if note:
         lines += ["", f"> ⚠️ {note}"]
     if drafted_by:

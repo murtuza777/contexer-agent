@@ -7,6 +7,7 @@ import json
 import httpx
 import pytest
 
+from contexer.opencode.adapter import OpenCodeAdapter
 from contexer.opencode.client import OpenCodeClient
 from contexer.opencode.exceptions import (
     OpenCodeAPIError,
@@ -166,6 +167,23 @@ async def test_client_get_status():
 
     unknown_status = await client.get_session_status("ses_other")
     assert unknown_status == ExecutionStatus.IDLE
+
+
+@pytest.mark.anyio
+async def test_a_session_that_is_retrying_says_what_the_provider_answered():
+    """While the server retries a call it keeps the provider's error in the status (opencode 1.4.3, session/status.ts)."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        retry = {"type": "retry", "attempt": 6, "message": "Too Many Requests", "next": 1765000000000}
+        return httpx.Response(200, json={"ses_123": retry, "ses_456": {"type": "busy"}})
+
+    adapter = OpenCodeAdapter(client=make_mock_client(handler))
+    status = await adapter.get_status("ses_123")
+    assert status is not None and status.type == ExecutionStatus.RETRY
+    assert (status.attempt, status.message) == (6, "Too Many Requests")
+    busy = await adapter.get_status("ses_456")
+    assert busy is not None and busy.type == ExecutionStatus.BUSY and busy.message is None
+    assert await adapter.get_status("ses_idle") is None  # the server holds no status for a session that is idle
 
 
 @pytest.mark.anyio

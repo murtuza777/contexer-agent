@@ -7,6 +7,7 @@ file contents on disk, and cleans up.
 
 from __future__ import annotations
 
+import os
 import shutil
 import socket
 import subprocess
@@ -34,6 +35,11 @@ def _is_opencode_installed() -> bool:
 @pytest.fixture
 def opencode_server(tmp_path) -> Generator[tuple[str, str], None, None]:
     """Ensure an OpenCode server is running in a temporary Git repository."""
+    # A live test, like the ones in test_llm_chat.py: it starts the real `opencode serve` and calls a model.
+    # Run by default on any machine with OpenCode installed, it failed whenever that model did not answer
+    # and left the server's processes behind.
+    if os.environ.get("CONTEXER_LIVE_TESTS") != "1":
+        pytest.skip("live check: set CONTEXER_LIVE_TESTS=1 (it starts `opencode serve` and calls a model)")
     if not _is_opencode_installed():
         pytest.skip("OpenCode binary is not installed on this system.")
 

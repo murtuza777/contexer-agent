@@ -38,6 +38,8 @@ class GoalAnalysis(BaseModel):
     acceptance_criteria: list[AcceptanceCriterion] = Field(default_factory=list)
     # Who wrote the criteria: the LLM, the rule-based fallback, or the caller.
     generated_by: Literal["llm", "rules", "user"] = "user"
+    # Descriptions of criteria that were drafted with a check that observed nothing of them. Not criteria.
+    unobservable: list[str] = Field(default_factory=list)
     # Backward-compatible fields
     required_text: list[str] = Field(default_factory=list)
     expected_title: str | None = None

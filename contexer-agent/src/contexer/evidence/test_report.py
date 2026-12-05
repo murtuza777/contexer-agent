@@ -122,6 +122,8 @@ class ExplorationResult(BaseModel):
     still_failing: int = 0
     # Draft checks from the Intent agent that were not valid, each with the reason.
     dropped_checks: list[str] = Field(default_factory=list)
+    # Parts of the goal no draft check tests, because nothing in the app shows them (contract/coverage.py: hollow_checks).
+    unobservable: list[str] = Field(default_factory=list)
     # What the Tester proposed to remember about operating the app: saved, and refused (a secret in it).
     skills_saved: list[str] = Field(default_factory=list)
     skills_rejected: list[str] = Field(default_factory=list)

@@ -49,6 +49,23 @@ class OpenCodeSessionStatus(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     type: ExecutionStatus = ExecutionStatus.UNKNOWN
+    # With `retry`: which try this is, and what the provider answered the last one (a rate limit, an overload).
+    attempt: int | None = None
+    message: str | None = None
+
+
+class OpenCodePermission(BaseModel):
+    """A question the server is waiting on: may a tool call do this? (`GET /permission`, opencode 1.4.3.)"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    sessionID: str
+    # What is asked for (`external_directory`, `doom_loop`, `bash`, ...) and the patterns it is asked for.
+    permission: str = ""
+    patterns: list[str] = Field(default_factory=list)
+    # What the tool said about the call: for `external_directory`, `filepath` and `parentDir`.
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class OpenCodeDiffItem(BaseModel):
@@ -75,6 +92,8 @@ class OpenCodePart(BaseModel):
     tool: str | None = None
     time: dict[str, Any] | None = None
     state: dict[str, Any] | None = None
+    # On a `step-finish` part: what one call of the model used (input, output, reasoning, cache.read, cache.write).
+    tokens: dict[str, Any] | None = None
 
 
 class OpenCodeMessageInfo(BaseModel):

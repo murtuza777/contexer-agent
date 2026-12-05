@@ -17,11 +17,13 @@ OPENROUTER_FREE_ROUTER = "openrouter/free"
 # router varied between 25% and 83% per run. Requests fall back to the router
 # when it is unavailable (see OpenRouterProvider).
 DEFAULT_OPENROUTER_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
+# The provider of a coding model that is named without one (`--model big-pickle`): OpenCode's own.
+# There is no default model id beside it. OpenCode's own free models answer nothing when a program
+# calls them, and a run that fell back to one waited its whole first turn for nothing; the model
+# OpenCode builds with is chosen in `agents/opencode_model.py`, or the run is refused.
 DEFAULT_OPENCODE_MODEL_PROVIDER = "opencode"
-DEFAULT_OPENCODE_MODEL_ID = "nemotron-3.5-lightning-free"
-# OpenCode's own free models refuse programmatic use. With an OpenRouter key,
-# OpenCode uses this free model instead: it built a feature that passed every
-# check in a live `contexer run` (2026-10-26). Free models come and go on
+# With an OpenRouter key and no other model to give it, OpenCode uses this free model: it built a
+# feature that passed every check in a live `contexer run` (2026-10-26). Free models come and go on
 # OpenRouter; set OPENCODE_MODEL_PROVIDER/OPENCODE_MODEL_ID or --model to pin another.
 DEFAULT_OPENROUTER_CODING_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
 
@@ -52,7 +54,8 @@ class ContexerConfig:
     # -- opencode ---------------------------------------------------------
     opencode_server_url: str = "http://127.0.0.1:4096"
     opencode_model_provider: str = DEFAULT_OPENCODE_MODEL_PROVIDER
-    opencode_model_id: str = DEFAULT_OPENCODE_MODEL_ID
+    # OPENCODE_MODEL_ID. None means nobody set it, and nothing stands in for it.
+    opencode_model_id: str | None = None
     # None means "not configured": static projects are served locally,
     # others get their dev server started by contexer.appserver.
     app_url: str | None = None
@@ -90,7 +93,6 @@ def load_config(env_file: str | Path | None = None) -> ContexerConfig:
 
     opencode_server_url = os.environ.get("OPENCODE_SERVER_URL", "http://127.0.0.1:4096").strip()
     opencode_model_provider = os.environ.get("OPENCODE_MODEL_PROVIDER", DEFAULT_OPENCODE_MODEL_PROVIDER).strip()
-    opencode_model_id = os.environ.get("OPENCODE_MODEL_ID", DEFAULT_OPENCODE_MODEL_ID).strip()
 
     app_url = os.environ.get("CONTEXER_APP_URL", "").strip()
 
@@ -114,6 +116,6 @@ def load_config(env_file: str | Path | None = None) -> ContexerConfig:
         openrouter_app_name=app_name if app_name else "Contexer",
         opencode_server_url=opencode_server_url if opencode_server_url else "http://127.0.0.1:4096",
         opencode_model_provider=opencode_model_provider if opencode_model_provider else DEFAULT_OPENCODE_MODEL_PROVIDER,
-        opencode_model_id=opencode_model_id if opencode_model_id else DEFAULT_OPENCODE_MODEL_ID,
+        opencode_model_id=_env("OPENCODE_MODEL_ID"),
         app_url=app_url or None,
     )

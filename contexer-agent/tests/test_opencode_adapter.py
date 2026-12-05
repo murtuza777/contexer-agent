@@ -221,8 +221,9 @@ def test_the_deny_rule_is_added_to_a_config_the_user_already_passes(monkeypatch)
     mine = {"theme": "dark", "permission": {"bash": "ask", "edit": "allow"}}
     monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", json.dumps(mine))
     merged = json.loads(opencode_env()["OPENCODE_CONFIG_CONTENT"])
-    # "ask" is still the rule for every command; the denials for the secret files follow it (SEC-11).
-    assert merged["theme"] == "dark" and merged["permission"]["bash"]["*"] == "ask"
+    # Their rule for every command is kept in its place, as a deny: nobody can answer an "ask" during a run
+    # (tests/test_opencode_permissions.py). The denials for the secret files follow it (SEC-11).
+    assert merged["theme"] == "dark" and merged["permission"]["bash"]["*"] == "deny"
     assert list(merged["permission"]["bash"])[0] == "*"
     assert merged["permission"]["edit"][PROTECTED_EDIT_PATTERNS[0]] == "deny"
     # Something that is not JSON is the user's mistake to see: it is passed on untouched.
@@ -255,7 +256,7 @@ def test_opencode_is_started_with_rules_that_refuse_the_secret_files(monkeypatch
     mine = {"permission": {"bash": "ask", "read": {"*.env": "allow", "*": "allow"}}}
     monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", json.dumps(mine))
     merged = json.loads(opencode_env()["OPENCODE_CONFIG_CONTENT"])["permission"]
-    assert list(merged["bash"])[0] == "*" and merged["bash"]["*"] == "ask" and merged["bash"]["* .env"] == "deny"
+    assert list(merged["bash"])[0] == "*" and merged["bash"]["*"] == "deny" and merged["bash"]["* .env"] == "deny"
     assert list(merged["read"])[0] == "*" and merged["read"]["*.env"] == "deny"
 
 
@@ -329,4 +330,145 @@ def test_opencode_gets_no_azure_provider_it_was_not_asked_for_or_cannot_be_given
     monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", AZURE_ROOT)
     monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", json.dumps(mine))
     assert json.loads(opencode_env("azure/gpt-5.4")["OPENCODE_CONFIG_CONTENT"])["provider"] == mine["provider"]
+
+
+# -- the model OpenCode is sent when nobody named one (issue 181) ------------------------------------------
+
+
+@pytest.fixture
+def nobody_chose(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    from tests.opencode_models import nothing_chosen
+
+    nothing_chosen(monkeypatch, tmp_path)
+
+
+def test_with_no_coding_model_saved_opencode_builds_on_contexers_own_azure_deployment(nobody_chose: None) -> None:
+    """The settings of the run in issue 181: Azure for Contexer, OpenCode as the coding agent, no model for it.
+
+    That run was sent OpenCode's free model, which answered nothing for 15 minutes. The person had chosen an
+    Azure deployment, so that is what OpenCode builds on, and the server is told where the deployment is.
+    """
+    import json
+
+    from contexer.agents import create_agent
+    from contexer.agents.opencode_agent import opencode_env
+    from contexer.cli.run_resources import choose_agent
+    from contexer.config.project import AgentSettings
+    from tests.opencode_models import saved_by_setup
+
+    saved_by_setup(provider="azure", model="gpt-5.4", base_url=AZURE_ROOT, agent="opencode")
+    name, model = choose_agent(AgentSettings(), None, None)
+    assert (name, model) == ("opencode", None)  # nothing names a coding model
+    agent = create_agent(name, model)
+    assert agent.model == "azure/gpt-5.4" and agent.describe() == "opencode (azure/gpt-5.4)"
+    assert agent.model_source == "contexer"  # type: ignore[attr-defined]
+    config = json.loads(opencode_env(agent.model)["OPENCODE_CONFIG_CONTENT"])
+    assert config["provider"]["azure"] == {
+        "options": {"baseURL": "https://my-resource.services.ai.azure.com/openai", "apiKey": "{env:AZURE_OPENAI_API_KEY}"},
+        "models": {"gpt-5.4": {}},
+    }
+
+
+def test_opencode_builds_on_contexers_own_model_for_every_provider_it_knows(nobody_chose: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.agents import create_agent
+    from contexer.config.project import CompilerSettings
+    from contexer.llm.catalog import provider_spec
+
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    monkeypatch.setenv("CONTEXER_LLM_PROVIDER", "groq")
+    monkeypatch.setenv("CONTEXER_LLM_MODEL", "llama-x")
+    assert create_agent("opencode").model == "groq/llama-x"
+    # The rule is the one `contexer setup` saves by, so a run and a saved setting cannot disagree.
+    assert provider_spec("groq").opencode_model("llama-x") == "groq/llama-x"
+    # A project that names its own model under [compiler] is Contexer's own model there, before what setup saved.
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+    project = CompilerSettings(provider="deepseek", model="deepseek-chat")
+    assert create_agent("opencode", compiler=project).model == "deepseek/deepseek-chat"
+    # A provider whose key is missing is nobody's model: OpenCode could not call it either.
+    monkeypatch.delenv("GROQ_API_KEY")
+    from contexer.agents.opencode_model import NoCodingModel
+
+    with pytest.raises(NoCodingModel):
+        create_agent("opencode")
+
+
+def test_with_no_model_to_give_it_opencode_is_refused_and_never_falls_back_to_its_free_model(
+    nobody_chose: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from contexer.agents import create_agent
+    from contexer.agents.opencode_model import NoCodingModel
+
+    with pytest.raises(NoCodingModel) as nothing:  # no provider, no key, no model
+        create_agent("opencode")
+    assert nothing.value.why == "OpenCode has no model to build with: none is named, and Contexer has no model of its own to give it"
+    assert "`contexer setup`" in nothing.value.remedy and "--model provider/model" in nothing.value.remedy
+
+    # Contexer's own model is on a provider OpenCode does not know (a local Ollama).
+    monkeypatch.setenv("CONTEXER_LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("CONTEXER_LLM_MODEL", "qwen3")
+    with pytest.raises(NoCodingModel) as unknown:
+        create_agent("opencode")
+    assert "Ollama (local) · qwen3" in unknown.value.why and "no provider" in unknown.value.why
+    assert "--model provider/model" in unknown.value.remedy and "--agent-model provider/model" in unknown.value.remedy
+    # The issue flow and the benchmark already say a ValueError and stop; this is one, and it reads as two sentences.
+    assert isinstance(unknown.value, ValueError)
+    assert str(unknown.value).startswith(f"{unknown.value.why}. Name one with --model provider/model or [agent] model in contexer.toml")
+
+    # A provider with no model id names no model (it used to complete itself with the free model's id).
+    monkeypatch.setenv("OPENCODE_MODEL_PROVIDER", "opencode")
+    with pytest.raises(NoCodingModel):
+        create_agent("opencode")
+
+
+def test_a_model_that_is_named_is_used_as_given_and_that_includes_the_free_one(nobody_chose: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.agents import create_agent
+    from contexer.cli.run_resources import choose_agent
+    from contexer.config.project import AgentSettings
+    from tests.opencode_models import FREE_MODEL, saved_by_setup
+
+    # Saved by `contexer setup --agent-model`: it wins over Contexer's own Azure deployment.
+    saved_by_setup(provider="azure", model="gpt-5.4", base_url=AZURE_ROOT, agent="opencode", agent_model=FREE_MODEL)
+    saved = create_agent(*choose_agent(AgentSettings(), None, None))
+    assert saved.model == FREE_MODEL and saved.model_source == "named"  # type: ignore[attr-defined]
+    # --model, and [agent] model in contexer.toml.
+    assert create_agent(*choose_agent(AgentSettings(), None, "groq/llama-x")).model == "groq/llama-x"
+    assert create_agent(*choose_agent(AgentSettings(model="xai/grok-x"), None, None)).model == "xai/grok-x"
+    # A name with no provider is a model of OpenCode's own, as it always was.
+    assert create_agent("opencode", "big-pickle").model == "opencode/big-pickle"
+
+    # The two OPENCODE_* variables, when nothing else names a model.
+    monkeypatch.delenv("CONTEXER_AGENT_MODEL")
+    monkeypatch.setenv("OPENCODE_MODEL_PROVIDER", "opencode")
+    monkeypatch.setenv("OPENCODE_MODEL_ID", "nemotron-3.5-lightning-free")
+    by_variables = create_agent(*choose_agent(AgentSettings(), None, None))
+    assert by_variables.model == FREE_MODEL and by_variables.model_source == "environment"  # type: ignore[attr-defined]
+    monkeypatch.delenv("OPENCODE_MODEL_PROVIDER")
+    assert create_agent("opencode").model == FREE_MODEL  # the id alone: OpenCode's own provider
+
+
+def test_the_words_for_where_the_coding_model_came_from(nobody_chose: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Said in the run's header and by `contexer doctor`, so nobody has to work out why a model was used."""
+    from contexer.agents import create_agent
+    from contexer.cli.run_resources import choose_agent, model_origin
+    from contexer.config.project import AgentSettings
+    from tests.opencode_models import saved_by_setup
+
+    def origin(project: AgentSettings = AgentSettings(), flag: str | None = None) -> str:
+        return model_origin(create_agent(*choose_agent(project, None, flag)), project, None, flag)
+
+    saved_by_setup(provider="azure", model="gpt-5.4", base_url=AZURE_ROOT, agent="opencode")
+    assert origin() == "Contexer's own model, as no coding model is set"
+    assert origin(flag="groq/llama-x") == "named with --model"
+    assert origin(AgentSettings(model="xai/grok-x")) == "named in contexer.toml ([agent] model)"
+    monkeypatch.setenv("CONTEXER_AGENT_MODEL", "groq/llama-x")  # exported, not saved
+    assert origin() == "named by CONTEXER_AGENT_MODEL"
+    monkeypatch.delenv("CONTEXER_AGENT_MODEL")
+    monkeypatch.setenv("OPENCODE_MODEL_ID", "big-pickle")
+    assert origin() == "named by OPENCODE_MODEL_PROVIDER and OPENCODE_MODEL_ID"
+
+    monkeypatch.delenv("OPENCODE_MODEL_ID")
+    saved_by_setup(provider="azure", model="gpt-5.4", base_url=AZURE_ROOT, agent="opencode", agent_model="azure/gpt-5.4")
+    assert origin() == "saved by `contexer setup`"
+    # An agent whose model Contexer leaves to it says nothing.
+    assert model_origin(create_agent("claude-code"), AgentSettings(), "claude-code", None) == ""
 

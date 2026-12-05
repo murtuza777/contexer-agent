@@ -21,7 +21,7 @@ from rich.markup import escape
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.cli import term
 from contexer.contract import Contract, ContractError, ContractStore
-from contexer.contract.models import UNCHECKED_HEADING
+from contexer.contract.models import INSTEAD_OF_A_RUN, UNCHECKED_HEADING, UNOBSERVABLE_HEADING, unobservable_parts
 from contexer.evidence import RunDir, write_evidence
 from contexer.evidence.report import result_json
 from contexer.gate import GateDecision, RunResult
@@ -486,6 +486,11 @@ def print_checklist(console: Console, contract: Contract, *, steps: bool = True)
         console.print()
         console.print(f"  [yellow]{UNCHECKED_HEADING}[/]")
         term.bullets(console, [escape(line) for line in left_out], indent=4)
+    not_checked = contract.unobservable_lines()
+    if not_checked:  # apart from the checks: nothing above proves these
+        console.print()
+        console.print(f"  [yellow]{UNOBSERVABLE_HEADING}[/]")
+        term.bullets(console, [escape(line) for line in not_checked], indent=4)
 
 
 # -- contract subcommands --------------------------------------------------------
@@ -570,6 +575,10 @@ def contract_draft(
 
     with console.status("[dim]Compiling the goal into checks, then trying them on the app as it is...[/dim]"):
         contract, preview = asyncio.run(_draft())
+    if contract.nothing_tests_the_goal():
+        # A draft of page loads under these descriptions would be approved by somebody. It is not written.
+        term.error(console, "No contract was saved", unobservable_parts(contract.unobservable_lines()), INSTEAD_OF_A_RUN, 2)
+        raise typer.Exit(code=2)
     path = store.save(contract)
     print_checklist(console, contract)
     print_draft_preview(console, preview)

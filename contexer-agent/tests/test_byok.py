@@ -395,6 +395,30 @@ def test_run_uses_the_agent_from_setup_unless_the_project_or_a_flag_says_otherwi
     assert choose_agent(AgentSettings(), None, None)[0] == "claude-code"  # nothing chosen anywhere
 
 
+def test_a_run_gives_opencode_the_model_setup_would_have_saved(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    """Issue 181: setup on 0.8.0 saved OpenCode with no model for Azure. A run now works the model out by setup's rule."""
+    from rich.console import Console
+
+    from contexer.agents import create_agent
+    from contexer.cli import setup_cli
+    from contexer.cli.run_cli import choose_agent
+    from contexer.config.project import AgentSettings
+    from tests.opencode_models import AZURE_ROOT, nothing_chosen, saved_by_setup
+
+    nothing_chosen(monkeypatch, tmp_path)
+    _, by_setup = setup_cli._choose_agent(Console(quiet=True), provider_spec("azure"), "gpt-5.4", "opencode", None, True)
+    saved_by_setup(provider="azure", model="gpt-5.4", base_url=AZURE_ROOT, agent="opencode")  # the file as 0.8.0 wrote it
+    assert load_user_settings().agent_model is None
+    at_run_time = create_agent(*choose_agent(AgentSettings(), None, None))
+    assert at_run_time.model == by_setup == "azure/gpt-5.4"
+
+    # A provider OpenCode does not know: setup says a model is needed, and what happens without one.
+    spoken = Console(record=True, width=200)
+    assert setup_cli._choose_agent(spoken, provider_spec("ollama"), "qwen3", "opencode", None, True) == ("opencode", None)
+    said = spoken.export_text()
+    assert "--agent-model provider/model" in said and "will not start" in said
+
+
 def test_models_lists_the_providers_you_can_bring_a_key_for() -> None:
     result = CliRunner().invoke(app, ["models", "--providers"])
     assert result.exit_code == 0

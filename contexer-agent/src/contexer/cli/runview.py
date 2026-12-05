@@ -15,8 +15,16 @@ and the time and money so far next to their ceilings. It answers what a
 person looking up from other work wants to know: is it still going, on what,
 how far is it, what has it cost.
 
-The events carry the coding agent's spend and nothing about tokens or how
-full a model's context is, so the footer does not show those.
+**While the coding agent works** the block also says, from the agent's own
+events (``graph/turn_events.py``): the tool call it is at and the ones
+before it, the last thing it said, its counts so far, and how long it has
+sent nothing once that is more than a pause. A timer alone reads the same for
+a turn that goes well and for a model that never answers. With ``--plain``
+there is no block, so the same facts are lines.
+
+The counts are the ones the agent reports: tool calls always, files, tokens
+and cost when its stream has them, and nothing in their place when it does
+not. Nothing says how full a model's context is, so the block does not either.
 
 Same rules as the rest of the terminal output (``term.py``): no boxes,
 colour for meaning only, one set of marks.
@@ -47,6 +55,34 @@ _STATE_MARK = {"verified": "pass", "refuted": "fail", "unverified": "open"}
 _STATE_WORD = {"verified": "", "refuted": "", "unverified": "could not be checked"}
 # The plan of a run. The hand-off happens after the last event, when the block is gone.
 STEPS = ("draft", "approve", "build", "prove", "review", "hand off")
+# The agent's tool calls in the block: the one it is at and the ones before it.
+MAX_CALL_LINES = 3
+# Seconds with nothing from the agent before the block says so (less is a pause between two calls),
+# and before it says so as a warning. A call that is still running shows its age from the same moment.
+QUIET_AFTER = 30.0
+QUIET_WARN_AFTER = 180.0
+# A tool call in a few words: the agent's name for its tool, as what it does. A tool that is not
+# listed keeps its own name.
+_CALL_WORDS = {
+    "read": "Read",
+    "edit": "Edit",
+    "multiedit": "Edit",
+    "notebookedit": "Edit",
+    "patch": "Edit",
+    "apply_patch": "Edit",
+    "write": "Write",
+    "delete": "Delete",
+    "bash": "Run",
+    "shell": "Run",
+    "glob": "Find",
+    "grep": "Search for",
+    "ls": "List",
+    "list": "List",
+    "webfetch": "Fetch",
+    "websearch": "Search the web for",
+    "todowrite": "Update the to-do list",
+    "task": "Start a helper",
+}
 
 
 class RunView:
@@ -79,11 +115,11 @@ class RunView:
         self.doing = ""
         self.activity = ""
         self.activity_since = 0.0
-        self.tool_calls = 0
-        self.last_tool = ""
         self.spent_usd = 0.0
+        self._turn(None)
         self._started = time.monotonic()
-        self._at = 0.0
+        # How far the run's clock is ahead of this view's: the time a resumed run had used before.
+        self._ahead = 0.0
         self._live: Live | None = None
         # One spinner for the whole run: a new one at every redraw would always show its first frame.
         self._spinner = Spinner("dots", style="dim")
@@ -91,7 +127,7 @@ class RunView:
     # -- events ---------------------------------------------------------------------------------
 
     def handle(self, event: RunEvent) -> None:
-        self._at = max(self._at, event.at)
+        self._ahead = max(self._ahead, event.at - (time.monotonic() - self._started))
         data = event.data
         kind = event.kind
         if kind == "checks":
@@ -102,28 +138,32 @@ class RunView:
             self.attempt = int(data.get("n") or 0)
             self.doing = str(data.get("doing") or "")
             self.step = "build"
-            self.tool_calls, self.last_tool = 0, ""
+            agent = str(data.get("agent") or "the agent")
+            # Who is waited on while nothing arrives: the model when one is named, else the agent.
+            self._turn(event.at, waited_on=str(data.get("model") or agent.split(" (")[0]))
             fresh = " in a fresh session" if data.get("fresh") else ""
             self._line()
-            self._line(f"{term.mark('info')} [bold]Attempt {self.attempt}[/] [dim]·[/] {escape(self.doing)}{fresh} with {escape(str(data.get('agent') or 'the agent'))}")
+            self._line(f"{term.mark('info')} [bold]Attempt {self.attempt}[/] [dim]·[/] {escape(self.doing)}{fresh} with {escape(agent)}")
             self._now("Agent working", event.at)
-        elif kind == "agent":
-            self.tool_calls += 1
-            shown = self._local(event.message)
-            self.last_tool = shown
-            if self.verbose:
-                self._line(f"    [dim]{escape(shown)}[/]")
+        elif kind.startswith("agent") and kind != "agent-done":
+            self._agent(event)
         elif kind == "agent-done":
             cost = data.get("cost_usd")
             self.spent_usd = float(data.get("spent_usd") or 0.0)  # the run's total so far, this turn included
             files = int(data.get("files") or 0)
-            parts = [f"{files} file{'' if files == 1 else 's'} changed", term.duration(float(data.get("seconds") or 0.0))]
+            # The turn's own count of its calls and tokens; an event without them (an older run) has the view's.
+            calls = int(data["tool_calls"]) if data.get("tool_calls") is not None else self.tool_calls
+            tokens = data.get("tokens") or self.tokens
+            parts = [f"{files} file{'' if files == 1 else 's'} changed", f"{calls} tool call{'' if calls == 1 else 's'}"]
+            if tokens:
+                parts.append(f"{_count(int(tokens))} tokens")
+            parts.append(term.duration(float(data.get("seconds") or 0.0)))
             if cost:
                 parts.append(f"${float(cost):.2f}")
             if data.get("status") not in (None, "completed"):
                 parts.insert(0, f"[yellow]{escape(str(data.get('status')))}[/]")
             self._line("  " + " [dim]·[/] ".join(parts))
-            self.tool_calls, self.last_tool = 0, ""  # the turn is over; what runs next is not the agent
+            self._turn(None)  # the turn is over; what runs next is not the agent
             self._now("", event.at)
         elif kind == "phase" and data.get("proving"):
             self.step = "prove"
@@ -148,6 +188,82 @@ class RunView:
             self.step = "hand off"
             self.stop()
         self._refresh()
+
+    def _turn(self, at: float | None, waited_on: str = "") -> None:
+        """A coding turn begins ``at`` seconds into the run, or (None) no turn is running: nothing of the last one is kept."""
+        self.turn_since = at
+        self.waited_on = waited_on
+        self.tool_calls = 0
+        # The turn's tool calls as the block words them, the last few.
+        self.calls: list[str] = []
+        # What the agent is inside or has begun, and since when: a call while that runs (then it is the
+        # last of ``calls``), or "Thinking". Empty when the next thing is the model's to send.
+        self.busy = ""
+        self.busy_since = 0.0
+        self.in_call = False
+        self.said = ""
+        self.heard_at = at or 0.0
+        # Counts the agent reported for the turn so far. None: it has not said, which is not zero.
+        self.files: int | None = None
+        self.tokens: int | None = None
+        self.turn_cost: float | None = None
+
+    def _agent(self, event: RunEvent) -> None:
+        """Something the coding agent reported during its turn (``graph/turn_events.py`` lists the kinds)."""
+        data, kind = event.data, event.kind
+        if kind == "agent-quiet":
+            # The run's own line about a silence, for a log. In a terminal the block says it, from its clock.
+            if not self.console.is_terminal:
+                warn = float(data.get("seconds") or 0.0) >= QUIET_WARN_AFTER
+                self._line(f"  {term.mark('warn')} {escape(event.message)}" if warn else f"    [dim]{escape(event.message)}[/]")
+            return
+        if kind == "agent-note":
+            if self.verbose:
+                self._line(f"    [dim]{escape(event.message)}[/]")
+            return
+        if kind == "agent-notice":
+            # What was done to the turn, which the agent's own events do not say: a line that stays.
+            self._line(f"  {term.mark('warn')} {escape(event.message)}")
+            return
+        self.heard_at = event.at
+        if data.get("files") is not None:
+            self.files = int(data["files"])
+        if data.get("tokens") is not None:
+            self.tokens = int(data["tokens"])
+        if data.get("cost_usd") is not None:
+            self.turn_cost = float(data["cost_usd"])
+        log = term.is_plain(self.console)  # --plain has no block: what the agent does and says is a line
+        if kind == "agent":
+            self.tool_calls += 1
+            call = self._call(event.message, data)
+            if data.get("running"):
+                self.calls.append(call)
+                self.busy, self.busy_since, self.in_call = call, event.at, True
+            elif self.in_call:
+                self.calls.insert(len(self.calls) - 1, call)  # over already: it goes before the one that still runs
+            else:
+                self.calls.append(call)
+            del self.calls[:-MAX_CALL_LINES]
+            if self.verbose:
+                self._line(f"    [dim]{escape(self._local(event.message))}[/]")
+            elif log:
+                self._line(f"    [dim]{escape(call)}[/]")
+        elif kind == "agent-busy":
+            self.busy, self.busy_since, self.in_call = event.message, event.at, False
+        elif kind == "agent-idle":
+            self.busy, self.in_call = "", False
+        elif kind == "agent-says":
+            self.said = event.message
+            if log:
+                self._line(f'    [dim]"{escape(self.said)}"[/]')
+
+    def _call(self, line: str, data: dict[str, Any]) -> str:
+        """A tool call in a few words, ``Run npm test``: from the tool and its target when the event has them, else its line."""
+        tool = str(data.get("tool") or "")
+        if not tool:
+            return self._local(line)
+        target = " ".join(self._local(str(data.get("target") or "")).split())
+        return f"{_CALL_WORDS.get(tool.lower(), tool)} {target}".strip()
 
     def _verdict(self, data: dict[str, Any]) -> None:
         rows = list(data.get("checks") or [])
@@ -226,7 +342,8 @@ class RunView:
             self.start()
 
     def _elapsed(self) -> float:
-        return max(self._at, time.monotonic() - self._started)
+        """Seconds into the run, by the run's own clock: a resumed run begins where the earlier one stopped."""
+        return time.monotonic() - self._started + self._ahead
 
     def live_block(self, now: float | None = None) -> RenderableType:
         """The block as it would be drawn ``now`` seconds into the run."""
@@ -251,10 +368,8 @@ class RunView:
             since = int(max(0.0, now - self.activity_since))
             status = Text(self.activity)
             status.append(f" · {since // 60}:{since % 60:02d}", style="dim")
-            if self.tool_calls:
-                status.append(f" · {self.tool_calls} tool call{'' if self.tool_calls == 1 else 's'}", style="dim")
-            if self.last_tool:
-                status.append(f" · {self.last_tool}", style="dim")
+            for count in self._counts():
+                status.append(f" · {count}", style="dim")
             status.no_wrap, status.overflow = True, "ellipsis"
             status.truncate(width - 4, overflow="ellipsis")
             if self.console.is_terminal:
@@ -262,6 +377,8 @@ class RunView:
                 lines.append(self._spinner)
             else:
                 lines.append(Text("  ") + status)
+            if self.turn_since is not None:
+                lines.extend(self._turn_lines(now, width))
 
         foot = Text(f"  {term.duration(now)}", style="dim", no_wrap=True, overflow="ellipsis")
         if self.spent_usd:  # never $0.00: an agent that reports no cost has not spent nothing
@@ -270,6 +387,57 @@ class RunView:
                 foot.append(f" of ${self.budget_usd:.2f}")
         lines.append(foot)
         return Group(*lines)
+
+    def _counts(self) -> list[str]:
+        """The turn's counts so far, for the status line: only the ones the agent has reported."""
+        counts: list[str] = []
+        if self.tool_calls:
+            counts.append(f"{self.tool_calls} tool call{'' if self.tool_calls == 1 else 's'}")
+        if self.files:
+            counts.append(f"{self.files} file{'' if self.files == 1 else 's'} changed")
+        if self.tokens:
+            counts.append(f"{_count(self.tokens)} tokens")
+        if self.turn_cost:
+            counts.append(f"${self.turn_cost:.2f}")
+        return counts
+
+    def _turn_lines(self, now: float, width: int) -> list[Text]:
+        """Under the status line of a coding turn: its last calls, the one it is at, what it said, and its silence.
+
+        ``    Read src/app.js``
+        ``  › Run npm test · 45s``
+        ``    "I'll add a delete button to every row…"``
+
+        And when nothing is running and nothing has arrived for a while, as the last line:
+        ``    no answer from azure/gpt-5.4 for 2m 10s``, with the mark of a warning after three minutes.
+        """
+        lines: list[Text] = []
+        # The call it is inside is the marked line; a thought takes the place of the oldest call.
+        before = self.calls[:-1] if self.in_call else self.calls[-(MAX_CALL_LINES - 1) :] if self.busy else self.calls
+        lines.extend(Text(f"    {call}", style="dim") for call in before)
+        if self.busy:
+            char, style = term.plain_mark("info")
+            line = Text()  # no style of its own: what the agent is at is the one line here that is not dim
+            line.append(f"  {char} ", style=style)
+            line.append(self.busy)
+            age = now - self.busy_since
+            if age >= QUIET_AFTER:  # under that every call would carry a clock
+                line.append(f" · {term.duration(age)}", style="dim")
+            lines.append(line)
+        if self.said:
+            lines.append(Text(f'    "{_cut(self.said, max(10, width - 6))}"', style="dim"))  # the indent and the two marks
+        quiet = now - self.heard_at
+        if not self.busy and quiet >= QUIET_AFTER:
+            text = f"no answer from {self.waited_on} for {term.duration(quiet)}"
+            if quiet >= QUIET_WARN_AFTER:
+                char, style = term.plain_mark("warn")
+                lines.append(Text(f"  {char} {text}", style=style))
+            else:
+                lines.append(Text(f"    {text}", style="dim"))
+        for line in lines:
+            line.no_wrap, line.overflow = True, "ellipsis"
+            line.truncate(width, overflow="ellipsis")
+        return lines
 
     def _plan_line(self, width: int) -> Text:
         """``✓ draft  ✓ approve  › build  · prove  · review  · hand off``: done, the step it is at, to come."""
@@ -315,6 +483,23 @@ class _Block:
 
     def __rich__(self) -> RenderableType:
         return self.view.live_block()
+
+
+def _cut(text: str, room: int) -> str:
+    """``text`` in ``room`` characters: whole when it fits, else cut after a word, with an ellipsis."""
+    if len(text) <= room:
+        return text
+    head = text[: room - 1]
+    if not text[room - 1].isspace() and " " in head[-20:]:
+        head = head.rsplit(" ", 1)[0]  # not in the middle of a word
+    return head.rstrip(" ,;:.") + "…"
+
+
+def _count(n: int) -> str:
+    """``950``, ``12.4k``, ``2.2M``: a count of tokens, short enough for a status line."""
+    if n < 1000:
+        return str(n)
+    return f"{n / 1000:.1f}k" if n < 999_950 else f"{n / 1_000_000:.1f}M"
 
 
 def _short_reason(evidence: str) -> str:

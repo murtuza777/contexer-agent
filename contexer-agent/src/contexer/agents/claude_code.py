@@ -10,6 +10,10 @@
   own file hashing and snapshot diff are the ones it relies on.
 * Contexer runs the user's own, unmodified ``claude`` binary with whatever
   login it already has. It never reads or handles credentials.
+* A turn is not ended early for silence (``silence_timeout``). The stream has
+  whole messages, not the model's words as they come: a model that is writing
+  a long file sends nothing for minutes, the same as one that is gone. The
+  run shows the silence, and ``timeout`` ends the turn.
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from contexer.agents.base import AgentTurn, CodingAgentAdapter, ProgressFn
+from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, tell
 from contexer.procutil import AGENT_SESSION_PREFIXES, AGENT_SESSION_VARS, REPOSITORY_TOKENS, ProcessTree, spawn_tree
 
 DEFAULT_ALLOWED_TOOLS = (
@@ -122,7 +126,10 @@ class ClaudeCodeAgent(CodingAgentAdapter):
         timeout: float = 900.0,
         budget_usd: float | None = None,
         on_progress: ProgressFn | None = None,
+        silence_timeout: float = 0.0,
     ) -> AgentTurn:
+        # silence_timeout is accepted for the interface and not acted on (see the module's text): only
+        # `timeout` ends a turn here.
         try:
             return await asyncio.to_thread(
                 self._run_blocking, Path(workdir), prompt, session_id, timeout, budget_usd, on_progress
@@ -180,6 +187,24 @@ class _StreamState:
         self.files: list[str] = []
         self.last_text = ""
         self.noise: list[str] = []
+        # Tool calls whose result has not come back, by id.
+        self.running: set[str] = set()
+        # Tokens by the model's message. A message can arrive as one event per block, each with the same usage.
+        self._usage: dict[str, int] = {}
+
+    @property
+    def tokens(self) -> int | None:
+        """The turn's tokens so far, as the stream has said them; None before it said any."""
+        return sum(self._usage.values()) if self._usage else None
+
+    def count_tokens(self, message: dict[str, Any]) -> bool:
+        """Count ``message``'s usage once; whether the total changed."""
+        used = _tokens(message.get("usage"))
+        key = str(message.get("id") or f"#{len(self._usage)}")
+        if used is None or self._usage.get(key) == used:
+            return False
+        self._usage[key] = used
+        return True
 
     def to_turn(self, *, timed_out: bool, duration: float, returncode: int | None) -> AgentTurn:
         r = self.result or {}
@@ -191,6 +216,8 @@ class _StreamState:
             duration_seconds=duration,
             num_turns=r.get("num_turns"),
             tool_calls=self.tool_calls,
+            # The result counts the whole turn; without one, what the messages said on their way.
+            tokens=_tokens(r.get("usage")) or self.tokens,
             files_touched=sorted(dict.fromkeys(self.files)),
             permission_denials=denials,
         )
@@ -224,11 +251,18 @@ def _consume(tree: ProcessTree, state: _StreamState, on_progress: ProgressFn | N
 
 
 def _handle_event(event: dict[str, Any], state: _StreamState, on_progress: ProgressFn | None) -> None:
+    """One line of the stream: kept in ``state``, and passed on as progress.
+
+    The stream has whole messages, not the model's words as they come, so between a tool's result and
+    the next message nothing arrives however hard the model works. A tool call is known to be running
+    from its ``tool_use`` to its ``tool_result``.
+    """
     kind = event.get("type")
     if kind == "system" and event.get("subtype") == "init":
         state.session_id = event.get("session_id") or state.session_id
     elif kind == "assistant":
-        for block in (event.get("message") or {}).get("content") or []:
+        message = event.get("message") or {}
+        for block in message.get("content") or []:
             if block.get("type") == "tool_use":
                 state.tool_calls += 1
                 name = str(block.get("name") or "tool")
@@ -236,13 +270,37 @@ def _handle_event(event: dict[str, Any], state: _StreamState, on_progress: Progr
                 target = params.get("file_path") or params.get("path") or params.get("command") or params.get("pattern")
                 if name in _EDIT_TOOLS and params.get("file_path"):
                     state.files.append(str(params["file_path"]))
-                if on_progress:
-                    on_progress(f"{name} {str(target)[:400]}" if target else name)
+                call_id = str(block.get("id") or "")
+                if call_id:
+                    state.running.add(call_id)
+                line = f"{name} {str(target)[:400]}" if target else name
+                edited = len(set(state.files)) or None
+                tell(on_progress, Progress("tool", line, tool=name, target=str(target or "")[:400], running=bool(call_id), files=edited))
             elif block.get("type") == "text" and block.get("text"):
                 state.last_text = str(block["text"])
+                tell(on_progress, Progress("message", state.last_text))
+        if state.count_tokens(message):
+            tell(on_progress, Progress("usage", tokens=state.tokens))
+    elif kind == "user":
+        content = (event.get("message") or {}).get("content")
+        blocks = content if isinstance(content, list) else []  # a line of text is a string, not blocks
+        back = {str(b.get("tool_use_id")) for b in blocks if isinstance(b, dict) and b.get("type") == "tool_result"}
+        if state.running & back:
+            state.running -= back
+            if not state.running:
+                tell(on_progress, Progress("idle"))
     elif kind == "result":
         state.result = event
         state.session_id = event.get("session_id") or state.session_id
+
+
+def _tokens(usage: Any) -> int | None:
+    """Every token of a ``usage`` object, in and out, read from a cache and written to one; None when it has none."""
+    if not isinstance(usage, dict):
+        return None
+    counts = [usage.get(k) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")]
+    known = [int(c) for c in counts if isinstance(c, (int, float))]
+    return sum(known) if known else None
 
 
 def agent_env() -> dict[str, str]:

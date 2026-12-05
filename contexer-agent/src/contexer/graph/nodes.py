@@ -17,6 +17,7 @@ Who decides what:
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -29,7 +30,8 @@ from contexer.appserver import AppStartError, open_app
 from contexer.appserver.reset import starting_data
 from contexer.config.project import ProjectConfigError, dependency_lookup, load_project_config, prove_notes
 from contexer.contract import Contract
-from contexer.contract.models import unchecked_line
+from contexer.contract.coverage import observes_nothing
+from contexer.contract.models import Unobservable, cannot_observe, unchecked_line, unobservable_line
 from contexer.controller.models import Attempt
 from contexer.controller.prompts import (
     failure_report,
@@ -94,6 +96,7 @@ from contexer.graph.facts import (
 )
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
+from contexer.graph.turn_events import TurnEvents
 from contexer.intent.store import IntentSpec
 from contexer.verification.verifier import Verifier
 
@@ -156,6 +159,15 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         if result.status != "ok":
             ctx.event("strategy", f"The Intent agent did not finish ({result.error or result.status}); the checks are as they were.")
         criteria = _criteria(result.checks, existing)
+        # What an earlier draft set aside stays on the list until a check is written for it.
+        described = {c.description for c in criteria}
+        set_aside = [*(existing.unobservable if existing is not None else []), *result.unobservable]
+        unobservable = [Unobservable(description=d) for d in dict.fromkeys(u.description for u in set_aside) if d not in described]
+        if unobservable and observes_nothing(c.check for c in criteria):
+            # Before approval: a checklist of page loads under these descriptions is not offered to anybody.
+            parts = [u.description for u in unobservable]
+            updates.update(guard=ctx.recapture_guard(), terminal="needs_human", reason=_no_check_tests_the_goal(ctx, parts, state))
+            return updates
         if existing is None and not any(c.check for c in criteria):
             updates.update(
                 guard=ctx.recapture_guard(),
@@ -174,9 +186,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 source="llm",
                 origin=state.get("goal_origin", ""),
                 unchecked=result.unchecked,
+                unobservable=unobservable,
             )
         else:
-            contract = existing.model_copy(update={"criteria": criteria, "unchecked": result.unchecked})
+            contract = existing.model_copy(update={"criteria": criteria, "unchecked": result.unchecked, "unobservable": unobservable})
         if existing is None or contract.content_hash() != existing.content_hash():
             ctx.store.save(contract)  # a changed contract is not approved any more: its hash differs
         elif correction:
@@ -193,6 +206,9 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         contract = _stored_contract(ctx, state["contract_id"])
         if contract is None:
             return {"terminal": "needs_human", "reason": f"Contract '{state['contract_id']}' is not in the project any more."}
+        if contract.nothing_tests_the_goal():
+            # A contract written by hand, or approved before hollow checks were refused: the same rule, before any turn.
+            return {"terminal": "needs_human", "reason": _no_check_tests_the_goal(ctx, contract.unobservable_lines(), state)}
         restate = state.get("restate") or ""
         if contract.status == "approved" and contract.content_hash() == state.get("approved_hash"):
             ctx.contract = contract
@@ -210,6 +226,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
                 "assumptions": list(spec.assumptions) if spec else [],
                 # What the goal states in quotes and no check expects; code compared the two texts.
                 "unchecked": contract.unchecked_lines(),
+                # Parts of the goal that are not checks: a check drafted for each observed nothing of it.
+                "not_checked": contract.unobservable_lines(),
+                # Said when nothing could be started: these checks were drafted from the goal alone.
+                "no_app": _no_app_note(ctx),
                 "source": contract.source,
                 # True when checks that were approved before have changed since.
                 "changed": bool(state.get("approved_hash") or state.get("corrections")),
@@ -356,20 +376,27 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         doing = "implementing" if n == 1 else "repairing"
         coder = ctx.coder(state, n)  # the second model's agent, from the attempt the run switched at
         _announce_checks(ctx)
-        ctx.detail("attempt-start", n=n, doing=doing, fresh=bool(fresh and n > 1), agent=coder.describe())
+        ctx.detail("attempt-start", n=n, doing=doing, fresh=bool(fresh and n > 1), agent=coder.describe(), model=coder.model)
         ctx.event("phase", f"Attempt {n}: {doing}{' (fresh session)' if fresh and n > 1 else ''} with {coder.describe()}")
         # Every prompt to the coding agent passes here: the first instruction, a repair, a restated job. What is
         # sent is masked, and the same text is kept as evidence in the run folder (never in a snapshot or a hand-off).
         sent = masked_for_agent(state["prompt"], ctx.secrets())
         write_whole(ctx.attempt_dir(n).path / PROMPT_FILE, sent)
-        turn = await coder.run_turn(
-            ctx.project,
-            sent,
-            session_id=None if fresh else state.get("session_id"),
-            timeout=ctx.settings.turn_timeout,
-            budget_usd=remaining,
-            on_progress=lambda line: ctx.event("agent", line),
-        )
+        # What the agent does, says and uses while it works is passed on as events, and so is its silence.
+        told = TurnEvents(ctx, coder)
+        quiet = asyncio.create_task(told.say_when_quiet())
+        try:
+            turn = await coder.run_turn(
+                ctx.project,
+                sent,
+                session_id=None if fresh else state.get("session_id"),
+                timeout=ctx.settings.turn_timeout,
+                budget_usd=remaining,
+                on_progress=told.watcher,
+                silence_timeout=ctx.settings.silence_timeout,
+            )
+        finally:
+            quiet.cancel()
         ctx.spent(cost + (turn.cost_usd or 0.0))  # so the agents that run next see it
         return {
             "n": n,
@@ -407,6 +434,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             cost_usd=turn.cost_usd,
             files=len(changed),
             spent_usd=state.get("cost_usd", 0.0),
+            tool_calls=turn.tool_calls,
+            tokens=turn.tokens,
         )
         if turn.status == "timeout" and changed:
             # The adapter says so (AgentTurn.status). The files are checked as they are; a pass on them is still
@@ -844,6 +873,10 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         left_out = [u.sentence for u in ctx.contract.still_unchecked()] if ctx.contract is not None else []
         if left_out and terminal == "succeeded":
             reason = f"{reason} {unchecked_line(len(left_out))}".strip()
+        # The same for the parts of the goal that were never checks, because nothing in the app shows them.
+        not_shown = ctx.contract.unobservable_lines() if ctx.contract is not None else []
+        if not_shown and terminal == "succeeded":
+            reason = f"{reason} {unobservable_line(len(not_shown))}".strip()
         # Every check was proven, and nothing more: what the run does not know is said in the same line.
         caveats = _caveats(state, attempts, best, ctx.settings.turn_timeout) if terminal == "succeeded" else []
         if caveats:
@@ -875,6 +908,7 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         outcome.best_attempt = best
         outcome.approved_hash = state.get("approved_hash") or ""
         outcome.unchecked = left_out
+        outcome.unobservable = not_shown
         outcome.final = left
         if left is not None:
             outcome.stale, outcome.regressions = list(left.decision.stale), dict(left.decision.regressions)
@@ -953,11 +987,51 @@ def _start_app(ctx: RunContext, changed: list[str]) -> str | None:
             ctx.app.ensure_running()
     except AppStartError as exc:
         ctx.event("app", f"The app did not start: {exc}")
+        ctx.app_error = str(exc)
         return f"{exc}\n{exc.log_tail}".strip()
     except Exception as exc:  # restart failures (DevServerError) carry the install/server log
         ctx.event("app", f"The app did not restart: {exc}")
         return f"{exc}\n{getattr(exc, 'log_tail', '')}".strip()
+    ctx.app_error = ""
     return None
+
+
+_HOW_TO_START = "say how to start the app with `[app] start` in contexer.toml, or run Contexer in the app's folder"
+
+
+def _why_no_app(ctx: RunContext) -> str:
+    """Why no app runs, in one line, when starting one was tried and failed; '' when one runs or none was tried."""
+    lines = ctx.app_error.strip().splitlines() if ctx.app is None else []
+    return lines[0].rstrip(".") if lines else ""
+
+
+def _no_app_note(ctx: RunContext) -> str:
+    """What a person approving checks is told when nothing could be started, or ''.
+
+    The run goes on if they approve: the goal may be an app that does not exist yet, which the first coding
+    turn creates. Code cannot tell that from Contexer started in the wrong folder, so it is said, not decided.
+    """
+    why = _why_no_app(ctx)
+    if not why:
+        return ""
+    return (
+        f"No app could be started here ({why}), so these checks were drafted from the goal alone and cannot be replayed "
+        "until the first coding turn has made an app that starts. If the app exists already, answer n, then "
+        f"{_HOW_TO_START}."
+    )
+
+
+def _no_check_tests_the_goal(ctx: RunContext, parts: list[str], state: LoopState) -> str:
+    """The reason a run ends with when no check tests its goal, in the form ``_sign_in_problem`` uses.
+
+    Where no app could be started either, it says so and how to start one: checks drafted from the goal
+    alone for an app that does not start could not have been replayed.
+    """
+    then = "Nothing was built and nothing was spent on the coding agent." if state.get("n", 0) == 0 else ""
+    why = _why_no_app(ctx)
+    if why:
+        then = f"{then} No app could be started here either ({why}), so a check drafted from the goal alone could not have been replayed: {_HOW_TO_START}."
+    return cannot_observe(parts, then)
 
 
 _PAGE_IN_GOAL = re.compile(r"(?<![\w:/.])/[a-z][\w.-]*(?:/[\w.-]+)*", re.IGNORECASE)

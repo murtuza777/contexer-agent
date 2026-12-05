@@ -58,10 +58,20 @@ take no time.)
 
 <img src="img/run-repair.svg" alt="a contexer run where one check fails, the agent repairs it, and the second attempt passes" width="760">
 
+While the coding agent works, the block under the checks shows what it is
+doing, from the agent's own events: its last tool calls with the one it is
+at marked (`› Run npm test`), the last thing it said in quotes, and its
+counts so far (tool calls, files changed, and tokens when the agent reports
+them). When it has sent nothing for half a minute the block says so
+(`no answer from <model> for 2m 10s`), as a warning after three minutes.
+When the turn ends one line stays: `1 file changed · 5 tool calls · 12.4k
+tokens · 1m 16s · $1.06`.
+
 `--verbose` keeps every tool call of the agent in the output. `--json`
 prints the run as one event per line instead, for CI and other tools.
 `--plain` prints the lines without colour, redrawing or symbols, for a log or
-a screen reader.
+a screen reader; it has no block, so each tool call, what the agent said and
+each `no answer` line is a line of its own.
 
 Each run also writes a self-contained `report.html`. It contains:
 

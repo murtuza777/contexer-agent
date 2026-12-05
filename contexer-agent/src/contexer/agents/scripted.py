@@ -49,6 +49,7 @@ class ScriptedAgent(CodingAgentAdapter):
         timeout: float = 900.0,
         budget_usd: float | None = None,
         on_progress: ProgressFn | None = None,
+        silence_timeout: float = 0.0,
     ) -> AgentTurn:
         started = time.monotonic()
         self.prompts.append(prompt)

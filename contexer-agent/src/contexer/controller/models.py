@@ -34,6 +34,9 @@ class RunSettings(BaseModel):
     max_repair_rounds: int = 2
     budget_usd: float | None = None
     turn_timeout: float = 900.0
+    # Seconds a turn may go with nothing from the coding agent before it is ended early
+    # ([agent] silence_timeout); 0: only turn_timeout ends a turn.
+    silence_timeout: float = 240.0
     wall_clock: float = 3600.0
     judged_policy: JudgedPolicy = "advisory"
     replay_others: bool = True
@@ -118,6 +121,9 @@ class RunOutcome(BaseModel):
     # Sentences the goal states in quotes that no approved check expects (contract/coverage.py). A run that
     # ends "every check proven" with any of these has not proven the whole goal, and its reason says so.
     unchecked: list[str] = Field(default_factory=list)
+    # Parts of the goal that were never checks, because nothing in the app shows them (contract/coverage.py:
+    # hollow_checks). The reason of a run that ends "every check proven" says that these are not among them.
+    unobservable: list[str] = Field(default_factory=list)
     # The earlier contracts replayed before the first turn: whether that ran, and the checks ("contract/check")
     # that passed and failed then. None: there was no earlier contract, so nothing was replayed.
     baseline: dict[str, Any] | None = None

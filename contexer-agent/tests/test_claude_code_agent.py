@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from contexer.agents.claude_code import ClaudeCodeAgent, agent_env
+from contexer.agents.base import Progress, TurnWatcher
+from contexer.agents.claude_code import ClaudeCodeAgent, _handle_event, _StreamState, agent_env
 
 pytestmark = pytest.mark.anyio
 
@@ -23,10 +24,12 @@ FAKE = textwrap.dedent(
     emit({"type": "system", "subtype": "init", "session_id": session})
     if mode == "hang":
         time.sleep(60)
-    emit({"type": "assistant", "message": {"content": [
+    usage = {"input_tokens": 1200, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 300, "output_tokens": 40}
+    emit({"type": "assistant", "message": {"id": "msg_1", "usage": usage, "content": [
         {"type": "text", "text": "Fixing the counter"},
-        {"type": "tool_use", "name": "Edit", "input": {"file_path": "app.js", "old_string": "a", "new_string": "b"}}]}})
+        {"type": "tool_use", "id": "toolu_1", "name": "Edit", "input": {"file_path": "app.js", "old_string": "a", "new_string": "b"}}]}})
     with open("app.js", "w") as fh: fh.write("fixed\n")
+    emit({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}]}})
     if mode == "error":
         emit({"type": "result", "subtype": "success", "is_error": True, "result": "Credit balance is too low",
               "session_id": session, "total_cost_usd": 0, "terminal_reason": "api_error"})
@@ -36,6 +39,7 @@ FAKE = textwrap.dedent(
     else:
         emit({"type": "result", "subtype": "success", "is_error": False, "result": "Changed app.js",
               "session_id": session, "total_cost_usd": 0.0123, "num_turns": 3,
+              "usage": {"input_tokens": 1200, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 300, "output_tokens": 260},
               "permission_denials": [{"tool_name": "Write", "tool_input": {"file_path": ".contexer/contracts/x.json"}}]})
     '''
 )
@@ -85,6 +89,49 @@ async def test_completed_turn_is_parsed_and_files_change(fake_claude: Path, work
     assert "Edit(.contexer/**)" in args[args.index("--disallowedTools") + 1]
     assert args[args.index("--max-budget-usd") + 1] == "1.50"
     assert "CLAUDE_CODE_SESSION_ID" not in seen["env"]  # not inherited by the spawned agent
+
+
+async def test_a_watcher_is_told_what_the_agent_said_its_calls_and_its_tokens(fake_claude: Path, workdir: Path) -> None:
+    seen: list[Progress] = []
+    turn = await ClaudeCodeAgent(executable=str(fake_claude)).run_turn(workdir, "Make the counter work", timeout=60, on_progress=TurnWatcher(seen.append))
+    assert turn.status == "completed", turn.error
+    assert seen == [
+        Progress("message", "Fixing the counter"),
+        Progress("tool", "Edit app.js", tool="Edit", target="app.js", running=True, files=1),
+        Progress("usage", tokens=1540),  # as the stream has it so far: in, read from the cache, out
+        Progress("idle"),  # the tool's result came back: the next thing is the model's to send
+    ]
+    assert turn.tokens == 1760  # the result's own count of the whole turn
+
+
+def test_calls_made_together_are_over_when_the_last_result_is_back_and_tokens_count_once_a_message() -> None:
+    state, seen = _StreamState(session_id=None), []
+    watcher = TurnWatcher(seen.append)
+
+    def assistant(message_id: str, *blocks: dict, out: int = 10) -> dict:
+        usage = {"input_tokens": 100, "cache_read_input_tokens": 0, "output_tokens": out}
+        return {"type": "assistant", "message": {"id": message_id, "usage": usage, "content": list(blocks)}}
+
+    def call(call_id: str, name: str, **params: str) -> dict:
+        return {"type": "tool_use", "id": call_id, "name": name, "input": params}
+
+    def result(call_id: str) -> dict:
+        return {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": call_id}]}}
+
+    # One message of the model arrives as one event per block, each with the message's id and usage.
+    _handle_event(assistant("msg_1", call("a", "Read", file_path="app.js")), state, watcher)
+    _handle_event(assistant("msg_1", call("b", "Bash", command="npm test")), state, watcher)
+    _handle_event(result("a"), state, watcher)
+    assert [p.kind for p in seen] == ["tool", "usage", "tool"]  # one result is back, the other call still runs
+    _handle_event(result("b"), state, watcher)
+    _handle_event({"type": "user", "message": {"content": "a line of text, not a result"}}, state, watcher)
+    _handle_event(assistant("msg_2", {"type": "text", "text": "All green."}, out=30), state, watcher)
+
+    assert [(p.kind, p.text) for p in seen] == [
+        ("tool", "Read app.js"), ("usage", ""), ("tool", "Bash npm test"), ("idle", ""), ("message", "All green."), ("usage", ""),
+    ]  # fmt: skip
+    assert [p.tokens for p in seen if p.kind == "usage"] == [110, 240]  # msg_1 once, then msg_2
+    assert seen[0].files is None and state.tool_calls == 2  # a read changes no file: nothing is said, not 0
 
 
 async def test_resume_passes_the_session_id(fake_claude: Path, workdir: Path) -> None:

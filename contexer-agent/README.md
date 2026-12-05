@@ -39,7 +39,7 @@ never calls a model.
 | --- | --- |
 | [Claude Code](https://code.claude.com) (`claude`) | Logged in, or `ANTHROPIC_API_KEY` set |
 | [Codex](https://github.com/openai/codex) (`codex`) | `codex login`, or `CODEX_API_KEY` set. Runs in the `workspace-write` sandbox with network on. Codex reports no cost, so `--budget` doesn't apply and `--max-usd` is refused at the start; rounds and the time limit still do |
-| [OpenCode](https://opencode.ai) (`opencode`, `npm i -g opencode-ai`) | With `OPENROUTER_API_KEY` set and no model chosen, it uses the free `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free`; otherwise `--model provider/model` or `OPENCODE_MODEL_PROVIDER`/`OPENCODE_MODEL_ID`. OpenCode's own free models refuse headless use. No cost is reported for its turns, so `--max-usd` is refused at the start. Tested with 1.4.3 and 1.19.4 |
+| [OpenCode](https://opencode.ai) (`opencode`, `npm i -g opencode-ai`) | With no model chosen it builds on Contexer's own provider and model (`azure/<deployment>`, `openrouter/...`), and the run's header says so. Where OpenCode has no such provider, it uses the free `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free` with `OPENROUTER_API_KEY` set, and otherwise the run is refused before it starts. `--model provider/model`, `contexer setup --agent-model` or `OPENCODE_MODEL_ID` (with `OPENCODE_MODEL_PROVIDER`) name one. OpenCode's own free models answer nothing headless, so they are used only when you name one. No cost is reported for its turns, so `--max-usd` is refused at the start. Tested with 1.4.3 and 1.19.4 |
 
 ## Commands
 

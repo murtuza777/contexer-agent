@@ -135,7 +135,14 @@ do both:
   seconds longer than over an API, the calls count against the same plan
   as your coding, and a dollar limit needs prices in `[agents]`.
 - **One API key:** choose OpenCode as the coding agent. Setup gives it the
-  same provider and model it proved for Contexer.
+  same provider and model it proved for Contexer. A run does the same when
+  no coding model is saved or named: OpenCode builds on Contexer's own
+  provider and model (`azure/<deployment>`, `openrouter/...`). The run's
+  header and `contexer doctor` show the model and where it came from. When
+  OpenCode has no such provider (a local Ollama, your own gateway) and you
+  named no model, the run is refused before anything is drafted, with what
+  to set. OpenCode's own free models are used only when you name one: they
+  answer nothing when a program calls them.
 
 Inside a coding agent (section 4) Contexer's MCP tools call no model at
 all: they replay checks and report. They cannot borrow the agent's model
@@ -187,7 +194,12 @@ contexer run "Deleting a task asks for confirmation first" --pr
 ```
 
 1. It drafts the checks and shows them. **You approve.** This is the moment
-   that matters: the checks are the definition of done.
+   that matters: the checks are the definition of done. A check has to
+   observe in the app what its description says: one that only loads a
+   page under "the credentials are rotated" is taken out and listed under
+   "Not checked: nothing in the app shows this". When no check is left
+   that tests the goal (it is about git history, a rotated key, CI
+   configuration, a deployment), the run stops here and nothing is built.
 2. A plan is written for the coding agent, from your code.
 3. The coding agent builds (`--agent claude-code`, `codex` or `opencode`).
 4. Contexer starts the app and proves every check, plus the checks of
@@ -658,6 +670,34 @@ would never get a turn, and the message says which number to change.
 run uses. `contexer run --resume` continues on the model the run had
 reached.
 
+**A model that does not answer.** While the coding agent works, the run
+shows what it is doing, and says `no answer from <model> for 2m 10s` once
+the agent has sent nothing for half a minute. With OpenCode, a turn in
+which the model sends nothing at all for 4 minutes is ended, and the run
+says why: the model, how long, and OpenCode's own error when it reported
+one (a rate limit, a refused key). An agent that is inside a long command
+is not silent.
+
+```toml
+[agent]
+turn_timeout = 900       # seconds one turn may take, whatever the agent is doing
+silence_timeout = 240    # seconds with nothing at all from the agent; 0 turns it off
+```
+
+Raise `silence_timeout` for a model that thinks for minutes before it
+sends anything. Claude Code and Codex are not ended early (their streams
+cannot tell a model that is writing a long file from one that is gone), so
+there only `turn_timeout` ends a turn.
+
+**OpenCode's permission questions.** OpenCode can stop a tool call and ask
+whether it may go on (a path outside the project, the same call three
+times, any rule you set to `ask`). Nobody is there to answer during a run,
+so Contexer starts its server with those refused, and refuses any request
+that is pending all the same. The run says so: `! OpenCode asked to use C:\
+outside the project: refused`, and the model is told to work inside the
+project. What you allow in your own OpenCode configuration stays allowed;
+an `ask` is a `deny` for the run.
+
 Each of Contexer's agents can have its own model and step cap, so the
 cheap decisions can go to a small model:
 
@@ -726,7 +766,9 @@ need.
 
 **OpenCode on Azure** as the coding agent: OpenCode's built-in `azure`
 provider, pointed at the endpoint without the trailing `/v1`, then
-`contexer run ... --agent opencode --model azure/<deployment>`.
+`contexer run ... --agent opencode --model azure/<deployment>`. With Azure
+as Contexer's own provider, `--model` can be left out: OpenCode builds on
+the same deployment.
 Contexer starts OpenCode without its language servers: in a live run they
 made a one-line change take a whole 15-minute turn.
 
