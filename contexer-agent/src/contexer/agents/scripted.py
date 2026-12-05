@@ -18,6 +18,7 @@ from pathlib import Path
 from contexer.agents.base import AgentTurn, CodingAgentAdapter, ProgressFn
 
 FileWrites = dict[str, str | None]
+_TURNS_SHAPE = 'a JSON list of {"path": "content"} objects, one for each turn'
 
 
 class ScriptedAgent(CodingAgentAdapter):
@@ -32,12 +33,25 @@ class ScriptedAgent(CodingAgentAdapter):
 
     @classmethod
     def from_file(cls, path: str | Path) -> ScriptedAgent:
+        """The turns in the file ``--model`` names. Every error names the file, since this is the only place it is read.
+
+        A file written from Windows PowerShell starts with a byte-order mark: ``Set-Content -Encoding UTF8``
+        writes UTF-8 with one and ``>`` writes UTF-16. Both are read. Strict UTF-8 answered "Unexpected UTF-8
+        BOM" or a codec error, which did not say which file or what to do.
+        """
+        if not str(path).strip():
+            raise ValueError(f"the scripted agent needs --model turns.json, {_TURNS_SHAPE}")
         try:
-            turns = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise ValueError(f"the scripted agent needs --model turns.json, a JSON list of file writes: {exc}") from exc
+            raw = Path(path).read_bytes()
+            turns = json.loads(raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"))
+        except OSError as exc:
+            raise ValueError(f"the scripted agent cannot read its turns file {path} ({exc}). Pass --model turns.json, {_TURNS_SHAPE}") from exc
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"the scripted agent's turns file {path} is not UTF-8 text. Save it as UTF-8 JSON: {_TURNS_SHAPE}") from exc
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"the scripted agent's turns file {path} is not JSON ({exc}). It must be UTF-8 JSON: {_TURNS_SHAPE}") from exc
         if not isinstance(turns, list) or not all(isinstance(t, dict) for t in turns):
-            raise ValueError("the scripted agent's turns file must be a JSON list of {path: content} objects")
+            raise ValueError(f"the scripted agent's turns file {path} must be {_TURNS_SHAPE}")
         return cls(turns)
 
     async def run_turn(

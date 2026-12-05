@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 from contexer.cli import app
 from contexer.config.settings import load_config
 from contexer.config.user import (
+    UserConfigError,
     UserSettings,
     apply_user_settings,
     contexer_home,
@@ -161,6 +162,59 @@ def test_setup_saves_no_model_that_does_not_answer_and_keeps_the_key_the_provide
     assert "did not answer" in shown and "No model was saved" in shown and "Your key is saved" in shown
     assert load_user_settings().provider is None  # no choice that was not proven
     assert load_credentials() == {"GROQ_API_KEY": "gsk_x"}  # the key is not typed again for the next try
+
+
+TWO_KEYS = '[keys]\nPROVIDER_ONE_KEY = "first-saved-value"\nPROVIDER_TWO_KEY = "second-saved-value"\n'
+
+
+def test_a_credentials_file_saved_with_a_byte_order_mark_keeps_its_keys() -> None:
+    """Windows PowerShell 5.1 ``Set-Content -Encoding UTF8`` writes the mark. The file read as no keys with no
+    message, and the next save wrote it again with only the new key: two saved keys became one."""
+    path = contexer_home() / "credentials.toml"
+    path.write_text(TWO_KEYS, encoding="utf-8-sig")
+
+    assert sorted(load_credentials()) == ["PROVIDER_ONE_KEY", "PROVIDER_TWO_KEY"]
+    save_credential("PROVIDER_THREE_KEY", "third")
+    assert sorted(load_credentials()) == ["PROVIDER_ONE_KEY", "PROVIDER_THREE_KEY", "PROVIDER_TWO_KEY"]
+
+    settings = contexer_home() / "config.toml"  # the settings next to it are read the same way
+    settings.write_text('[model]\nprovider = "groq"\n', encoding="utf-8-sig")
+    assert load_user_settings().provider == "groq"
+
+
+@pytest.mark.parametrize(
+    ("body", "encoding"),
+    [
+        (TWO_KEYS + "PROVIDER_THREE_KEY = pasted without quotes\n", "utf-8"),
+        (TWO_KEYS, "utf-16"),  # what `>` writes in Windows PowerShell 5.1
+        ('keys = "not a table"\n', "utf-8"),
+    ],
+)
+def test_a_credentials_file_that_cannot_be_read_is_never_written_over(body: str, encoding: str) -> None:
+    path = contexer_home() / "credentials.toml"
+    path.write_text(body, encoding=encoding)
+    before = path.read_bytes()
+
+    assert load_credentials() == {}  # reading goes on without the keys, as before, and without a traceback
+    with pytest.raises(UserConfigError) as info:
+        save_credential("PROVIDER_FOUR_KEY", "fourth")
+
+    assert path.read_bytes() == before, "the saved keys were written over"
+    assert str(path) in str(info.value) and "does not write over it" in str(info.value)
+
+
+def test_setup_says_which_file_it_cannot_read_before_it_asks_for_anything(offline_provider: dict[str, Any]) -> None:
+    path = contexer_home() / "credentials.toml"
+    path.write_text(TWO_KEYS + "PROVIDER_THREE_KEY = pasted without quotes\n", encoding="utf-8")
+    before = path.read_bytes()
+
+    result = CliRunner().invoke(app, ["setup", "--provider", "groq", "--key", "gsk_live_secret_987654", "--model", "llama-x", "--yes"])
+
+    shown = "".join(result.output.split())  # the terminal wraps the long path wherever it likes
+    assert result.exit_code == 1 and "Traceback" not in result.output
+    assert "credentials.toml" in shown and "line4" in shown and "doesnotwriteoverit" in shown
+    assert path.read_bytes() == before and offline_provider["tried"] == []
+    assert "credentials.tomlcannotberead" in "".join(CliRunner().invoke(app, ["setup", "--show"]).output.split())
 
 
 def test_setup_saves_no_key_the_provider_rejects(offline_provider: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:

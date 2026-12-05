@@ -1689,6 +1689,12 @@ provider's own variable (`OPENROUTER_MODEL`, `OPENAI_MODEL`,
   model, base URL; `[agent]` name, model) and `credentials.toml` (`[keys]`,
   created with mode 0600 on POSIX, its folder with 0700 when Contexer creates
   it, whichever file is saved first (`home_dir`); on Windows the mode bits do nothing and the folder's access rules apply).
+- Both files are read with a byte-order mark allowed (Windows PowerShell 5.1
+  writes one). A file that cannot be read gives no settings and every command
+  still starts. `save_credential` writes `credentials.toml` whole from what it
+  read, so it refuses a file it could not read (`UserConfigError`): `contexer
+  setup` says which file and why before it asks for a key, and `setup --show`
+  says it too.
 - Precedence: exported variables, then the project's `.env`, then what
   `contexer setup` saved, then `contexer.toml` for the settings it covers.
   `apply_user_settings` fills only unset variables and records what it set,
