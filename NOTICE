@@ -3,7 +3,3 @@ Copyright 2026 Md Murtuza Ali and the Contexer contributors
 
 This product includes software developed by the Contexer contributors
 (https://github.com/murtuza777/contexer-agent), licensed under the Apache License, Version 2.0.
-
-Contexer adapts architectural patterns and selected implementation concepts from AgentForge
-(https://github.com/MohitGoyal09/AgentForge), Copyright (c) 2026 Mohit Goyal, licensed under the
-MIT License. The full notice is in contexer-agent/THIRD_PARTY_NOTICES.md.

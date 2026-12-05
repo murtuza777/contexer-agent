@@ -8,7 +8,7 @@ version = "0.9.1"
 description = "Proof that your coding agent is done: approved checks, proven in a real browser, before the change reaches review"
 readme = "PYPI.md"
 license = "Apache-2.0"
-license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.11"
 authors = [
     { name = "Contexer Contributors" },

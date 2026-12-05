@@ -233,6 +233,4 @@ Report a vulnerability privately: see [SECURITY.md](SECURITY.md).
 
 ## Licence
 
-[Apache License 2.0](LICENSE). See [NOTICE](NOTICE). Contexer adapts parts of
-[AgentForge](https://github.com/MohitGoyal09/AgentForge) (MIT); see
-[THIRD_PARTY_NOTICES](contexer-agent/THIRD_PARTY_NOTICES.md).
+[Apache License 2.0](LICENSE). See [NOTICE](NOTICE).

@@ -26,8 +26,7 @@ Two reviewers read all of it before the release; what they found is fixed and sa
 
 - **Contexer is licensed under the Apache License 2.0, not MIT.** Apache 2.0 adds an express patent grant
   from every contributor and says how contributions are licensed. Releases up to 0.9.0 stay available under
-  MIT. A `NOTICE` file is added at the root and in the package, and the wheel carries it with `LICENSE` and
-  `THIRD_PARTY_NOTICES.md`. The AgentForge code Contexer adapts stays under its own MIT licence.
+  MIT. A `NOTICE` file is added at the root and in the package, and the wheel carries it with `LICENSE`.
 - **The repository holds the tool and its docs only.** The landing page (`website/`), the launch kit and
   video (`marketing/`), the vendored agent skills used to build the page (`.agents/`, `skills-lock.json`),
   the October 2026 market research and launch brief (`docs/product/`, `docs/agentic/launch.md`) are
@@ -1166,7 +1165,7 @@ is still open are in [docs/agentic/readiness.md](docs/agentic/readiness.md).
   `CONTEXER_ENGINE=classic`: remove the variable. `contexer bench --suite
   repair` has no `--engine` any more and reports one row.
 - **The interactive shell.** `contexer` with no command now prints the help.
-  The shell was an earlier, separate chat agent (adapted from AgentForge)
+  The shell was an earlier, separate chat agent
   that no command used; Contexer drives Claude Code, Codex and OpenCode
   instead. Removed with it: `runtime/`, `tools/`, `safety/`, `state/`,
   `context/`, `mcp/`, `project/`, the shell's settings
