@@ -86,15 +86,6 @@ Two reviewers read all of it before the release; what they found is fixed and sa
   Diagnoser with it, and `--pr` then failed at `git add`, leaving the checkout on `contexer/<id>` with half
   of the change staged. Each snapshot now asks your repository what it ignores; the hand-over leaves such
   files out and names them, and goes back to the base branch when it fails before the commit (`SEC-12`).
-- **An address in the dev server's log is no longer taken for the app.** Contexer read every localhost
-  address the dev server printed as a place the app might be, so a line such as
-  `[proxy] /api -> http://localhost:8000`, or an API or database tool started beside the app, answered
-  first and every check ran against that program. The port the dev server was given is now tried alone for
-  30 seconds; after that an address from the log is used only when nothing listens on the given port, its
-  line does not give it to something else, and (on Windows and Linux) a process the dev server started is
-  the one listening there. A dev server that really moved to another port is still found, and the run says
-  which address it uses. A start command whose API takes the given port and answers "not found" there, with
-  the app on another port, is found at the app's address (`REL-22`).
 - **The time limits on `[app] reset` and on the dependency install are real limits.** Both ran through a
   shell or npm's launcher, and the limit ended only that first process: on Windows the real command kept
   the output open and Contexer then waited for it with no limit (a 3 s limit answered after 20 s), and on

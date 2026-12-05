@@ -31,7 +31,7 @@ Not listed: what was fixed on 2026-11-24 ([audit.md](audit.md) §4).
 | I | COST-5, COST-6, COST-7, COST-8, CTX-6, MOD-6, MOD-7, MOD-8, EVAL-4, EVAL-5, REL-12 ([cost.md](cost.md)) |
 | J | AGT-5, AGT-6, AGT-7, SEC-11, REL-13, REL-14, REL-15, REL-16, REL-17, REL-18, DX-6, DX-7; open: CLN-2 ([field test](field-test-2026-12-02.md)) |
 | K | DX-8, MOD-9, DX-9, DX-10; open: MOD-10 (first setup as a new user, 2026-12-03) |
-| L | REL-21, REL-22, REL-23, SEC-12, DX-13; open: the rest of GitHub issues 155 to 180 (five audits, 2026-12-04) |
+| L | REL-21, REL-23, SEC-12, DX-13; open: REL-22 and the rest of GitHub issues 155 to 180 (five audits, 2026-12-04) |
 
 Critical path: SEC-1 → SEC-2 → SEC-4 → REL-1 → REL-3 → REL-5 → INT-1 →
 INT-2 → DX-1 → DX-3 → DOC-1 → REL-11. BRIEF-1 runs beside INT-1.
@@ -2026,17 +2026,21 @@ their issues.
   that folder is left out whole. No whole `contexer run --pr` in a monorepo was run.
 
 ### REL-22 The dev server's readiness check does not take another program's address for the app
-- **Type.** Reliability. **Priority.** P1. **Effort.** M.
-- **Problem.** `appserver/devserver.py` treated any localhost address in the dev server's log as a candidate
-  from the first poll. A proxy target or a second server answered first and `start()` returned it (7.7 s,
+- **Type.** Reliability. **Priority.** P1. **Effort.** M. **Open: built, and taken out of 0.9.1.**
+- **Problem.** `appserver/devserver.py` treats any localhost address in the dev server's log as a candidate
+  from the first poll. A proxy target or a second server answers first and `start()` returns it (7.7 s,
   another program's address, in the audit).
-- **Built 2026-12-05.** The given port is tried alone for `_OWN_PORT_ALONE` (30 s, or half of `ready_timeout`).
-  An announced address is then used only when nothing the server could have started listens on the given port,
-  the words before it do not give it to something else (`_NOT_THE_APP`), and on Windows and Linux a process of
-  the started tree listens there (`appserver/listener.py`, `ProcessTree.contains`). The status line says when
-  it is used. Tests in `tests/test_devserver_address.py` with a stand-in dev server.
-- **Not done.** macOS is not asked who listens. The word list is not complete. A server that really moved now
-  costs 30 s per start. `run_cli.py`'s own `open_app` call passes no status callback.
+- **Built 2026-12-05, on the branches `claude/rel-22-23-dx-13-limits` and `claude/devserver-full-stack-found`.**
+  The given port is tried alone for 30 s; an announced address is then used only when nothing the server
+  could have started listens on the given port, the words before it do not give it to something else, and on
+  Windows and Linux a process of the started tree listens there (`appserver/listener.py`).
+- **Why it is not released.** A review found that a command whose API takes the given port was no longer found
+  (fixed on the second branch), and on macOS, where the system is not asked who listens, the test
+  `test_the_given_port_is_tried_alone_before_any_address_the_log_names` failed in both CI runs: the second
+  server's address was returned although the app's own port opened after 14 s, and the dev-server tests there
+  took 36 to 50 s where 15 were expected. The cause is not known; it was never run on a Mac outside CI.
+- **To do.** Find why the readiness loop is slow on macOS and why the given port did not win there; then merge
+  both branches again, with the two smaller fixes that sit on the second (`ddef36c`, `b5e20af`).
 
 ### REL-23 The time limits on `[app] reset` and on the install end the whole command
 - **Type.** Reliability. **Priority.** P2. **Effort.** S.
