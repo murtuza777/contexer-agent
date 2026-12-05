@@ -244,3 +244,62 @@ def test_contexer_run_stops_on_a_misspelt_key_before_anything_is_drafted(todo_ap
     assert result.exit_code == 2, result.output
     assert "Not started" in said and "[agent] budget is not a setting; did you mean budget_usd?" in said
     assert not (todo_app / ".contexer" / "runs").exists()
+
+
+# -- a file saved by Windows tools ----------------------------------------------------------------
+# Windows PowerShell 5.1's `>` writes UTF-16 with a byte-order mark, and its `Set-Content -Encoding utf8`
+# writes UTF-8 with one. The first ended `doctor` and `replay` in a traceback; the second was refused as
+# "Invalid statement (at line 1, column 1)" for a first line that reads `[app]`.
+
+SAVED_BY_WINDOWS = "[app]\r\nport = 5173\r\n"
+NOT_UTF_8 = "it is not saved as UTF-8 (Windows PowerShell's `>` writes UTF-16); save it as UTF-8 and run again"
+
+
+def test_a_byte_order_mark_is_read_past(tmp_path: Path) -> None:
+    (tmp_path / "contexer.toml").write_bytes(b"\xef\xbb\xbf" + SAVED_BY_WINDOWS.encode("utf-8"))
+    assert load_project_config(tmp_path).app.port == 5173
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be", "utf-32", "cp1252"])
+def test_a_file_that_is_not_utf_8_is_one_sentence_that_says_how_to_save_it(tmp_path: Path, encoding: str) -> None:
+    text = SAVED_BY_WINDOWS + '\r\n[app.env]\r\nGREETING = "café"\r\n'  # "é" is one byte in cp1252, and not UTF-8
+    (tmp_path / "contexer.toml").write_bytes(text.encode(encoding))
+
+    with pytest.raises(ProjectConfigError) as refused:
+        load_project_config(tmp_path)
+
+    said = str(refused.value)
+    assert said == f"Invalid {tmp_path / 'contexer.toml'}: {NOT_UTF_8}"
+    assert "save it as UTF-8" in said and "\n" not in said
+
+
+def test_utf_16_with_no_mark_and_only_plain_letters_is_the_same_sentence(tmp_path: Path) -> None:
+    """Every byte of it is valid UTF-8, so nothing fails to decode: it read as a TOML error about a character nobody typed."""
+    (tmp_path / "contexer.toml").write_bytes(SAVED_BY_WINDOWS.encode("utf-16-le"))
+    with pytest.raises(ProjectConfigError) as refused:
+        load_project_config(tmp_path)
+    assert str(refused.value) == f"Invalid {tmp_path / 'contexer.toml'}: {NOT_UTF_8}"
+
+
+@pytest.mark.parametrize(
+    ("command", "code"),
+    [(("doctor",), 1), (("replay", "--trace", "off"), 3), (("verify", "--all"), 3), (("test", "tasks can be added"), 2)],
+)
+def test_the_commands_say_the_sentence_for_a_utf_16_file_and_show_no_traceback(todo_app: Path, command: tuple[str, ...], code: int) -> None:
+    (todo_app / "contexer.toml").write_bytes(SAVED_BY_WINDOWS.encode("utf-16"))
+
+    result = CliRunner().invoke(cli, [*command, "--dir", str(todo_app)])
+
+    said = _said(result)
+    assert result.exit_code == code, result.output
+    assert not isinstance(result.exception, UnicodeDecodeError) and "Traceback" not in said
+    assert "is not saved as UTF-8" in said and "save it as UTF-8" in said
+
+
+def test_the_commands_read_a_file_with_a_byte_order_mark(todo_app: Path) -> None:
+    (todo_app / "contexer.toml").write_bytes(b"\xef\xbb\xbf" + SAVED_BY_WINDOWS.encode("utf-8"))
+
+    result = CliRunner().invoke(cli, ["doctor", "--dir", str(todo_app)])
+
+    said = _said(result)
+    assert "Invalid" not in said and "static site, served by Contexer" in said  # the file was read: the app is the finding

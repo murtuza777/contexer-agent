@@ -251,6 +251,10 @@ and the nearest name there is (`[app] rest is not a setting; did you mean
 reset?`). A misspelt `reset` would otherwise never run, and a misspelt `[auth]`
 would run every check signed out.
 
+Save the file as UTF-8; a byte-order mark at its start is fine. Windows
+PowerShell 5.1's `>` writes UTF-16, which is refused with a sentence that says
+so: write the file from an editor, or with `Set-Content -Encoding utf8`.
+
 Five things real projects ran into (all found by running Contexer on a real
 app, [HealthCare.Ai](https://github.com/murtuza777/HealthCare.Ai)):
 

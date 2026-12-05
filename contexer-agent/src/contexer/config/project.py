@@ -415,7 +415,7 @@ def load_project_config(project_dir: str | Path) -> ProjectConfig:
     if not path.is_file():
         return ProjectConfig()
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        data = tomllib.loads(_text(path))
         unknown = _unknown_names(data, ProjectConfig, [])
         if unknown:
             more = len(unknown) - 5
@@ -425,6 +425,25 @@ def load_project_config(project_dir: str | Path) -> ProjectConfig:
         raise ProjectConfigError(f"Invalid {path}: {_problems(exc)}") from exc
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ProjectConfigError(f"Invalid {path}: {exc}") from exc
+
+
+def _text(path: Path) -> str:
+    """The file's text, read as Windows tools save it.
+
+    A byte-order mark is read past: with one, a first line that reads ``[app]`` was "Invalid statement
+    (at line 1, column 1)". Windows PowerShell 5.1's ``>`` writes UTF-16, which ended the command in a
+    traceback; that, and any other encoding, is one sentence that says how to save the file. UTF-16 with
+    no mark is valid UTF-8 full of NUL characters, which no TOML file has.
+    """
+    try:
+        text = path.read_bytes().decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = None
+    if text is None or "\x00" in text:
+        raise ProjectConfigError(
+            f"Invalid {path}: it is not saved as UTF-8 (Windows PowerShell's `>` writes UTF-16); save it as UTF-8 and run again"
+        )
+    return text
 
 
 # What people write for a name that is spelt nothing like it: the flag's name, or the page's. Only what was seen.
