@@ -75,7 +75,10 @@ def choose_opencode_model(
     if config.opencode_model_id:
         return OpenCodeModel(config.opencode_model_provider, config.opencode_model_id, "environment")
     own = _own_model(config, compiler)
-    shared = own[0].opencode_model(own[1]) if own is not None else None
+    # At an address of its own (a local server, a gateway) it is not the provider OpenCode knows by that name:
+    # OpenCode would call the provider's own host, with a key and a model that belong to the other address.
+    moved = own[2] if own is not None else ""
+    shared = own[0].opencode_model(own[1]) if own is not None and not moved else None
     if shared:
         provider, model_id = shared.split("/", 1)
         return OpenCodeModel(provider, model_id, "contexer")
@@ -86,17 +89,26 @@ def choose_opencode_model(
     if own is None:
         raise NoCodingModel(f"{what}Contexer has no model of its own to give it", f"run `contexer setup`, or {name_one}.")
     raise NoCodingModel(
-        f"{what}it has no provider for Contexer's own ({own[0].label} · {own[1]})",
+        f"{what}it has no provider for Contexer's own ({own[0].label} · {own[1]}{f' at {moved}' if moved else ''})",
         f"{name_one}, or save one with `contexer setup --agent opencode --agent-model provider/model`.",
     )
 
 
-def _own_model(config: ContexerConfig, compiler: CompilerSettings | None) -> tuple[ProviderSpec, str] | None:
-    """The provider and model Contexer itself drafts with, or None when it has none that is ready (no key, no endpoint)."""
+def _own_model(config: ContexerConfig, compiler: CompilerSettings | None) -> tuple[ProviderSpec, str, str] | None:
+    """The provider and model Contexer itself drafts with, or None when it has none that is ready (no key, no endpoint).
+
+    The third part is the address it is called at when that is not the provider's own ("" when it is, and for a
+    provider such as Azure whose address is always the person's).
+    """
     from contexer.llm.factory import compiler_provider
 
     try:
         llm = compiler_provider(config, compiler)
-        return (provider_spec(llm.name), llm.model) if llm is not None and llm.model else None
+        if llm is None or not llm.model:
+            return None
+        spec = provider_spec(llm.name)
+        called_at = str(getattr(llm, "_base_url", "") or "").rstrip("/")
+        elsewhere = bool(spec.base_url and called_at and called_at != spec.base_url.rstrip("/"))
+        return spec, llm.model, called_at if elsewhere else ""
     except Exception:  # as `compiler_llm` does: a provider that cannot be built is no provider
         return None

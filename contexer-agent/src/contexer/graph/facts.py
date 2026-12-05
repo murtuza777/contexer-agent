@@ -45,7 +45,8 @@ def _caveats(state: LoopState, attempts: list[Attempt], best: int | None, turn_t
     Both are read from data the run kept, never from text:
 
     * a coding turn that was stopped at its time limit (``AgentTurn.status == "timeout"``, which the adapter
-      sets), when its work is what the run hands over: the attempt that stands, and the attempt a review's
+      sets) or for another reason before the agent said it was done (``AgentTurn.stopped_early``: a model
+      that sent nothing), when its work is what the run hands over: the attempt that stands, and the attempt a review's
       repair was asked on, because that repair was told to fix one thing and not to finish the work. A
       stopped turn whose checks failed, and that a later repair turn completed, is not held against the
       run: the agent ended a turn on that work by its own account;
@@ -54,8 +55,10 @@ def _caveats(state: LoopState, attempts: list[Attempt], best: int | None, turn_t
     handed = {best, state.get("review_passed")}
     said = [
         f"The coding agent was stopped at its time limit ({turn_timeout:g} s) in attempt {a.n}, so its work may be unfinished."
+        if a.agent.status == "timeout"
+        else f"The coding agent was stopped in attempt {a.n} because {a.agent.stopped_early}, so its work may be unfinished."
         for a in attempts
-        if a.n in handed and a.agent.status == "timeout"
+        if a.n in handed and (a.agent.status == "timeout" or a.agent.stopped_early)
     ]
     return said + command_caveats([CommandRun.model_validate(ran) for ran in state.get("review_commands", [])])
 

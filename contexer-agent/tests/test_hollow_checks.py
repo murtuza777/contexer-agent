@@ -82,9 +82,12 @@ def test_the_three_checks_of_the_real_run_are_all_hollow() -> None:
     assert _hollow((HISTORY, LOADS), (ROTATED, LOADS), (SCANNING, LOADS)) == [0, 1, 2]
 
 
-def test_a_check_that_expects_only_no_errors_is_hollow_whatever_its_steps_are() -> None:
+def test_only_a_bare_page_load_that_expects_no_errors_can_be_hollow() -> None:
+    # Until the review of 0.9.1 this was hollow "whatever its steps are". A click the page must be able to take
+    # observes that the flow raises no error: a real check (tests/test_hollow_false_positives.py).
     clicks = {"steps": [{"action": "click", "target": {"role": "button", "name": "Rotate"}}], "expect": [{"kind": "no_errors"}]}
-    assert _hollow(("Rotating a key stores the new one", clicks), ("The heading says Todo", HEADING)) == [0]
+    assert _hollow(("Rotating a key stores the new one", clicks), ("The heading says Todo", HEADING)) == []
+    assert _hollow(("Rotating a key stores the new one", LOADS), ("The heading says Todo", HEADING)) == [0]
 
 
 @pytest.mark.parametrize(
@@ -108,9 +111,10 @@ def test_one_page_load_is_one_smoke_check_whatever_the_others_are_called() -> No
     # Smoke checks of different pages are all honest.
     settings = {"steps": [{"action": "goto", "value": "/settings"}], "expect": [{"kind": "no_errors"}]}
     assert _hollow(("The home page loads without errors", LOADS), ("The settings page loads without errors", settings)) == []
-    # The same page load under descriptions reworded to name errors: the first is the smoke check, the rest are not checks.
+    # The same page load under descriptions reworded to name errors. Until the review of 0.9.1 the first of them
+    # was kept as the smoke check; now none is, because each still claims something that is not about the page loading.
     reworded = [(f"{claim} The page shows no errors.", LOADS) for claim in (HISTORY, ROTATED, SCANNING)]
-    assert _hollow(*reworded) == [1, 2]
+    assert _hollow(*reworded) == [0, 1, 2]
     assert _hollow((SMOKE, LOADS), *reworded) == [1, 2, 3]
     assert _hollow((SMOKE, LOADS), (f"  {SMOKE.upper()} ", LOADS)) == []  # said twice, not two claims
 

@@ -8,6 +8,7 @@ checks against the running app, and the diff from Contexer's own snapshots.
 
 from __future__ import annotations
 
+import logging
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -19,7 +20,9 @@ from pydantic import BaseModel, Field
 if TYPE_CHECKING:
     from contexer.procutil import ProcessTree
 
-TurnStatus = Literal["completed", "failed", "timeout", "budget_exceeded", "cancelled"]
+logger = logging.getLogger(__name__)
+
+TurnStatus =Literal["completed", "failed", "timeout", "budget_exceeded", "cancelled"]
 
 # Progress callback: short human-readable lines ("Editing src/App.tsx"), one per tool call.
 ProgressFn = Callable[[str], None]
@@ -73,11 +76,19 @@ class TurnWatcher:
 
 
 def tell(on_progress: ProgressFn | None, progress: Progress) -> None:
-    """Pass ``progress`` on: whole to a :class:`TurnWatcher`, as its line to a callback that takes lines."""
-    if isinstance(on_progress, TurnWatcher):
-        on_progress(progress)
-    elif on_progress is not None and progress.kind in ("tool", "note", "notice") and progress.text:
-        on_progress(progress.text)
+    """Pass ``progress`` on: whole to a :class:`TurnWatcher`, as its line to a callback that takes lines.
+
+    What the sink does with it can fail (a log that cannot be written, a fault in a view). That is never the
+    agent's failure: a turn that completed was once returned as failed, and a reader thread that dies ends the
+    agent's process in the middle of its turn. So a sink's error is logged and the turn goes on.
+    """
+    try:
+        if isinstance(on_progress, TurnWatcher):
+            on_progress(progress)
+        elif on_progress is not None and progress.kind in ("tool", "note", "notice") and progress.text:
+            on_progress(progress.text)
+    except Exception as exc:
+        logger.debug("A progress sink failed (%s); the turn goes on.", exc)
 
 
 def span(seconds: float) -> str:
@@ -101,6 +112,9 @@ class AgentTurn(BaseModel):
     tokens: int | None = None
     files_touched: list[str] = Field(default_factory=list)
     permission_denials: list[str] = Field(default_factory=list)
+    # Why Contexer ended the turn before the agent said it was done, other than the time limit (which is
+    # the status `timeout`): "its model sent nothing for 4m 00s". Empty when the agent ended its own turn.
+    stopped_early: str = ""
 
     @property
     def ok(self) -> bool:

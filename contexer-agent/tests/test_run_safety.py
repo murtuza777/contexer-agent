@@ -5,12 +5,16 @@ from __future__ import annotations
 import json
 import os
 import socket
+import subprocess
+import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
+from contexer.agents import ScriptedAgent
 from contexer.appserver.devserver import DevServerError, port_in_use
 from contexer.checkpoint.lock import RunLocked, run_lock
 from contexer.cli import app
@@ -44,6 +48,86 @@ def test_a_lock_left_by_a_process_that_is_gone_does_not_block(tmp_path: Path) ->
     with run_lock(tmp_path, "run-b"):
         assert json.loads(lock.read_text(encoding="utf-8"))["pid"] == os.getpid()
     assert not lock.exists()
+
+
+@pytest.fixture
+def another_program() -> Iterator[int]:
+    """A live process that is not a Contexer run: its process id."""
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        yield proc.pid
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+
+
+def test_a_lock_whose_process_id_now_belongs_to_another_program_is_taken_over(tmp_path: Path, another_program: int) -> None:
+    """A killed run leaves its lock, and the system gives its process id to the next program that starts.
+    The id alone then said "a run is working here" for as long as that program lived."""
+    from contexer.checkpoint import lock
+
+    if lock._started(os.getpid()) is None:
+        pytest.skip("this system does not say when a process started")
+    path = tmp_path / ".contexer" / "run.lock"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"pid": another_program, "run": "killed-run", "started": "earlier"}), encoding="utf-8")
+
+    with run_lock(tmp_path, "run-new"):
+        held = json.loads(path.read_text(encoding="utf-8"))
+        assert held["run"] == "run-new" and held["started"] == lock._started(os.getpid())
+        with pytest.raises(RunLocked, match="run-new"):  # a lock whose holder is the process that wrote it still holds
+            with run_lock(tmp_path, "run-other"):
+                pass
+    assert not path.exists()
+
+
+def test_a_lock_that_is_held_by_the_process_that_started_then_is_not_taken_over(tmp_path: Path, another_program: int) -> None:
+    from contexer.checkpoint import lock
+
+    path = tmp_path / ".contexer" / "run.lock"
+    path.parent.mkdir()
+    for held in (
+        {"pid": another_program, "run": "live-run", "started": lock._started(another_program)},
+        {"pid": another_program, "run": "live-run"},  # written by a version that did not record the start: as before
+    ):
+        path.write_text(json.dumps(held), encoding="utf-8")
+        with pytest.raises(RunLocked, match="live-run"):
+            with run_lock(tmp_path, "run-new"):
+                pass
+        assert json.loads(path.read_text(encoding="utf-8")) == held
+
+
+# -- the scripted agent's turns file ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
+def test_a_turns_file_written_by_powershell_loads(tmp_path: Path, encoding: str) -> None:
+    """``'[...]' > turns.json`` in Windows PowerShell writes UTF-16, and ``Set-Content -Encoding UTF8`` a
+    byte-order mark. Both failed, with "Unexpected UTF-8 BOM" or a codec error."""
+    turns = tmp_path / "turns.json"
+    turns.write_text(json.dumps([{"app.js": "café"}]), encoding=encoding)
+
+    assert ScriptedAgent.from_file(turns).turns == [{"app.js": "café"}]
+
+
+@pytest.mark.parametrize(
+    ("content", "problem"),
+    [
+        (b"\x81\x82 not text", "UTF-8"),
+        (b'[{"app.js": "x"},]', "line 1"),
+        (b'{"app.js": "x"}', "JSON list"),
+    ],
+)
+def test_a_turns_file_that_cannot_be_used_is_named_in_the_error(tmp_path: Path, content: bytes, problem: str) -> None:
+    turns = tmp_path / "turns.json"
+    turns.write_bytes(content)
+
+    with pytest.raises(ValueError) as info:
+        ScriptedAgent.from_file(turns)
+
+    assert str(turns) in str(info.value) and problem in str(info.value)
+    with pytest.raises(ValueError, match="needs --model turns.json"):  # no file was named at all
+        ScriptedAgent.from_file("")
 
 
 def test_the_command_says_which_run_is_working_here(tmp_path: Path) -> None:
