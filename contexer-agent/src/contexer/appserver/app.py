@@ -61,17 +61,19 @@ def open_app(
     project = Path(project_dir).resolve()
     context = repo_context or RepositoryInspector().inspect(project)
 
+    # Read before --url is looked at: with a running app, a contexer.toml that could not be used was passed
+    # over without a word, and the checks ran with no sign-in and no reset.
+    try:
+        app_settings = settings or load_project_config(project).app
+    except ProjectConfigError as exc:
+        raise AppStartError(str(exc)) from exc
+
     if url:
         address = urlsplit(url.strip())
         if address.scheme not in ("http", "https") or not address.netloc:
             raise AppStartError(f"--url must be the address of a running app, such as http://localhost:3000; it is {url!r}.")
         yield RunningApp(url=url.strip(), kind="external", repo_context=context)
         return
-
-    try:
-        app_settings = settings or load_project_config(project).app
-    except ProjectConfigError as exc:
-        raise AppStartError(str(exc)) from exc
 
     if context.is_static_site and not app_settings.start:
         with StaticAppServer(project) as static:

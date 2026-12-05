@@ -28,21 +28,30 @@ Everything is optional; detection fills the gaps. Example::
 
 from __future__ import annotations
 
+import difflib
 import os
 import tomllib
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-from contexer.verification.checks import DATA_NAME_RULE, Check, Expectation, Step, valid_data_name
+from contexer.verification.checks import (
+    _LOCATOR_KEY_ALIASES,
+    DATA_NAME_RULE,
+    Check,
+    Expectation,
+    Locator,
+    Step,
+    valid_data_name,
+)
 
 CONFIG_FILE = "contexer.toml"
 
 
 class AppSettings(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
 
     start: str | None = None
     port: int | None = None
@@ -73,7 +82,7 @@ class AppSettings(BaseModel):
 
 
 class GateSettings(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
 
     judged: Literal["advisory", "block"] = "advisory"
 
@@ -88,7 +97,7 @@ class LimitSettings(BaseModel):
     ```
     """
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
 
     tokens: int | None = Field(default=None, gt=0)
     cost_usd: float | None = Field(default=None, gt=0)
@@ -184,7 +193,7 @@ class AgentsSettings(BaseModel):
 
 
 class AgentSettings(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
 
     name: str = "claude-code"
     model: str | None = None
@@ -225,7 +234,7 @@ class AuthSettings(BaseModel):
     ```
     """
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
 
     url: str = "/"
     steps: list[Step] = Field(min_length=1)
@@ -238,7 +247,7 @@ class AuthSettings(BaseModel):
 class CompilerSettings(BaseModel):
     """Which model compiles goals into checks (draft quality depends on it)."""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
 
     provider: str | None = None  # any id from contexer.llm.catalog (`contexer models --providers`)
     model: str | None = None
@@ -286,7 +295,7 @@ class ReviewSettings(BaseModel):
 
 
 class ProjectConfig(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
 
     app: AppSettings = Field(default_factory=AppSettings)
     auth: AuthSettings | None = None
@@ -407,11 +416,88 @@ def load_project_config(project_dir: str | Path) -> ProjectConfig:
         return ProjectConfig()
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
+        unknown = _unknown_names(data, ProjectConfig, [])
+        if unknown:
+            more = len(unknown) - 5
+            raise ProjectConfigError(f"Invalid {path}: {'; '.join(unknown[:5])}" + (f"; and {more} more" if more > 0 else ""))
         return ProjectConfig.model_validate(data)
     except ValidationError as exc:
         raise ProjectConfigError(f"Invalid {path}: {_problems(exc)}") from exc
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ProjectConfigError(f"Invalid {path}: {exc}") from exc
+
+
+# What people write for a name that is spelt nothing like it: the flag's name, or the page's. Only what was seen.
+_ALSO_CALLED = {"login": "auth", "rounds": "max_repair_rounds"}
+
+
+def _table_model(annotation: object) -> type[BaseModel] | None:
+    """The model of the table, or of each table of the list, that a field holds; None for a plain value."""
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return annotation
+    return next((found for found in map(_table_model, get_args(annotation)) if found is not None), None)
+
+
+def _read_names(model: type[BaseModel]) -> dict[str, type[BaseModel] | None]:
+    """Every name ``model`` reads from a table, with the model of the table under that name (None: a plain value)."""
+    names: dict[str, type[BaseModel] | None] = {}
+    for name, field in model.model_fields.items():
+        names[name] = _table_model(field.annotation)
+        if field.alias:
+            names[field.alias] = names[name]
+    if model is Locator:
+        names.update(dict.fromkeys(_LOCATOR_KEY_ALIASES))  # testid, selector: the other names a target takes
+    return names
+
+
+def _unknown_names(table: dict[str, object], model: type[BaseModel], where: list[str]) -> list[str]:
+    """A sentence for every name in the file that Contexer does not read, with the nearest name it does.
+
+    A misspelt name was dropped without a word: ``[apps]``, ``rest`` for ``reset`` and ``[login]`` for
+    ``[auth]`` all gave "Ready", and a replay that never reset and never signed in. The steps and
+    expectations under ``[auth]`` are checked here, by their names, and not by their models
+    (verification/checks.py): the same models read what a model drafts, where an extra field is dropped.
+    Only names are said, never a value: under ``[auth]`` a value can be a password.
+    """
+    known = _read_names(model)
+    said: list[str] = []
+    listed = False
+    for name, value in table.items():
+        if name in known:
+            inner = known[name]
+            for index, item in enumerate(value if isinstance(value, list) else [value]):
+                if inner is not None and isinstance(item, dict):
+                    said += _unknown_names(item, inner, [*where, name, *([str(index)] if isinstance(value, list) else [])])
+            continue
+        near = _ALSO_CALLED.get(name)
+        if near not in known:
+            near = next(iter(difflib.get_close_matches(name, list(known), n=1)), None)
+        # A name that is right one table down, or under another section, is said before a guess at the spelling:
+        # `[agents] max_steps` belongs to one agent's table, and `[limits] max_usd` (the flag's name) to `[agents]`.
+        # Another section is not said for a name inside a step or an expectation: a step's `model` is not `[agent] model`.
+        below = ", ".join(inner_name for inner_name, inner in known.items() if inner and name in inner.model_fields)
+        elsewhere = " or ".join(
+            f"[{section}] {name}"
+            for section, inner in _read_names(ProjectConfig).items()
+            if inner and name in inner.model_fields and model.__module__ == __name__
+        )
+        if not where and isinstance(value, dict):
+            hint = f"did you mean [{near}]?" if near else "the sections are " + ", ".join(f"[{section}]" for section in known)
+            said.append(f"[{name}] is not a section; {hint}")
+            continue
+        if not where:
+            hint = f"did you mean {elsewhere}?" if elsewhere else "put it under the section it belongs to"
+            said.append(f"{name} is outside any section; {hint}")
+            continue
+        if below:
+            hint = f"; it is a setting of the tables under it ({below})"
+        elif elsewhere or near:
+            hint = f"; did you mean {elsewhere or near}?"
+        else:  # nothing to point at: the names there are, said once for the table
+            hint = "" if listed else "; the settings there are " + ", ".join(model.model_fields)
+            listed = True
+        said.append(f"[{where[0]}] {'.'.join([*where[1:], name])} is not a setting{hint}")
+    return said
 
 
 def _problems(exc: ValidationError) -> str:

@@ -245,6 +245,12 @@ steps = [
 expect = [{ kind = "url", contains = "/dashboard" }]
 ```
 
+A section or a key Contexer does not know is an error, not a line that is
+passed over: `contexer doctor` and every command that reads the file name it
+and the nearest name there is (`[app] rest is not a setting; did you mean
+reset?`). A misspelt `reset` would otherwise never run, and a misspelt `[auth]`
+would run every check signed out.
+
 Five things real projects ran into (all found by running Contexer on a real
 app, [HealthCare.Ai](https://github.com/murtuza777/HealthCare.Ai)):
 
