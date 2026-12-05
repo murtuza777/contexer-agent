@@ -388,8 +388,20 @@ always stopped on exit.
 - Output goes to `server.log` and a 400-line ring buffer (ANSI stripped).
 - Ready when the port answers 200–399 or 400–403 (Playwright `webServer`
   semantics), polled every 0.5 s up to `ready_timeout` (120 s), on both
-  `127.0.0.1` and `localhost`, also trying any port the log announces. An
-  early exit raises with the log tail.
+  `127.0.0.1` and `localhost`. An early exit raises with the log tail.
+- A server that moved to another port is found through an address its log
+  names, and such an address is not proof that it is the app's (a proxy
+  target, an API or a database tool started beside the app). It is tried only
+  when all of this holds: the given port was tried alone for 30 s
+  (`_OWN_PORT_ALONE`, or half of `ready_timeout` when that is less); nothing
+  the server could have started listens on the given port, so an app that
+  listens and is still building is waited for; the words in front of the
+  address do not give it to something else (`_NOT_THE_APP`: an arrow, proxy,
+  API, backend, studio, emulator and the like); and, on Windows and Linux, a
+  process of the started tree is the one listening there
+  (`appserver/listener.py`: `GetExtendedTcpTable` with the job object, or
+  `/proc`; macOS is not asked). The status line says when such an address is
+  used.
 - The run loop restarts with a reinstall when an attempt (or a revert)
   changes `package.json` or a lockfile (`_DEPENDENCY_FILES`).
 
