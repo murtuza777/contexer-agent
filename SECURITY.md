@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Please report it privately:
-[open a private security advisory](https://github.com/murtuza777/contexer-agent/security/advisories/new).
+[open a private security advisory](https://github.com/contexer-agent/contexer-agent/security/advisories/new).
 Do not open a public issue or pull request for it.
 
 Include what you found, how to reproduce it, and the version or commit. You

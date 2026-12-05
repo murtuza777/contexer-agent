@@ -38,7 +38,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-{node_setup}      - uses: murtuza777/contexer-agent@main
+{node_setup}      - uses: contexer-agent/contexer-agent@main
         with:
           working-directory: {working_directory}
 """
@@ -108,7 +108,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: murtuza777/contexer-agent/issue@main
+      - uses: contexer-agent/contexer-agent/issue@main
         id: contexer
         with:
           agent: opencode
@@ -130,7 +130,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: murtuza777/contexer-agent/issue/publish@main
+      - uses: contexer-agent/contexer-agent/issue/publish@main
         with:
           working-directory: {working_directory}
 """

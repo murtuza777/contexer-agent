@@ -53,11 +53,11 @@ dependencies = [
 
 
 [project.urls]
-Homepage = "https://github.com/murtuza777/contexer-agent"
-Source = "https://github.com/murtuza777/contexer-agent"
-Documentation = "https://github.com/murtuza777/contexer-agent/blob/main/contexer-agent/docs/try-it.md"
-Changelog = "https://github.com/murtuza777/contexer-agent/blob/main/contexer-agent/CHANGELOG.md"
-Issues = "https://github.com/murtuza777/contexer-agent/issues"
+Homepage = "https://github.com/contexer-agent/contexer-agent"
+Source = "https://github.com/contexer-agent/contexer-agent"
+Documentation = "https://github.com/contexer-agent/contexer-agent/blob/main/contexer-agent/docs/try-it.md"
+Changelog = "https://github.com/contexer-agent/contexer-agent/blob/main/contexer-agent/CHANGELOG.md"
+Issues = "https://github.com/contexer-agent/contexer-agent/issues"
 
 [project.optional-dependencies]
 dev = [

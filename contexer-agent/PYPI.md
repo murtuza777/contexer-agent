@@ -60,9 +60,9 @@ into a proven pull request after you approve its checks in one comment.
 
 ## Links
 
-- Source and full README: https://github.com/murtuza777/contexer-agent
-- Step-by-step guide: https://github.com/murtuza777/contexer-agent/blob/main/contexer-agent/docs/try-it.md
-- Architecture: https://github.com/murtuza777/contexer-agent/blob/main/contexer-agent/docs/architecture.md
-- Changelog: https://github.com/murtuza777/contexer-agent/blob/main/contexer-agent/CHANGELOG.md
+- Source and full README: https://github.com/contexer-agent/contexer-agent
+- Step-by-step guide: https://github.com/contexer-agent/contexer-agent/blob/main/contexer-agent/docs/try-it.md
+- Architecture: https://github.com/contexer-agent/contexer-agent/blob/main/contexer-agent/docs/architecture.md
+- Changelog: https://github.com/contexer-agent/contexer-agent/blob/main/contexer-agent/CHANGELOG.md
 
 Apache License 2.0.

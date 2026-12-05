@@ -20,7 +20,7 @@ def test_init_node_project_with_ci_writes_a_valid_workflow(tmp_path: Path) -> No
 
     workflow = yaml.safe_load((tmp_path / ".github" / "workflows" / "contexer.yml").read_text(encoding="utf-8"))
     steps = workflow["jobs"]["gate"]["steps"]
-    assert steps[-1]["uses"] == "murtuza777/contexer-agent@main"
+    assert steps[-1]["uses"] == "contexer-agent/contexer-agent@main"
     assert steps[-1]["with"]["working-directory"] == "apps/web"
     assert any(s.get("run") == "npm ci" for s in steps)
     assert workflow["permissions"]["statuses"] == "write"

@@ -1321,7 +1321,7 @@ first live runs exposed, fixed.
   workflow: label an issue `contexer` and the checks are posted on it; a reply
   of `/contexer approve` from someone with write access builds, proves and
   opens the pull request, while one comment follows the run live. Also
-  `contexer issue draft|build|event`, and the `murtuza777/contexer-agent/issue`
+  `contexer issue draft|build|event`, and the `contexer-agent/contexer-agent/issue`
   action.
 - **`contexer restore RUN --attempt N | --stopped | --undo`** brings back any
   snapshot a run took.

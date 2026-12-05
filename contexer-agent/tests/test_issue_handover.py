@@ -246,7 +246,7 @@ def test_the_job_that_builds_has_no_permission_that_writes() -> None:
     assert build["permissions"]["contents"] == "read"
     checkout, contexer = build["steps"]
     assert checkout["uses"].startswith("actions/checkout@") and checkout["with"]["persist-credentials"] is False
-    assert contexer["uses"] == "murtuza777/contexer-agent/issue@main" and contexer["with"]["hand-over"] is True
+    assert contexer["uses"] == "contexer-agent/contexer-agent/issue@main" and contexer["with"]["hand-over"] is True
     assert "github-token" not in contexer["with"]  # the job's own token, which can only read
     assert "secrets.GITHUB_TOKEN" not in json.dumps(build) and "github.token" not in json.dumps(build)
 
@@ -258,7 +258,7 @@ def test_the_job_that_publishes_has_the_write_token_and_runs_nothing_of_the_proj
     assert publish["permissions"] == {"contents": "write", "issues": "write", "pull-requests": "write"}
     assert "secrets." not in json.dumps(publish)  # no model key: nothing here calls a model
     assert not any("run" in step for step in publish["steps"])
-    assert _uses(publish["steps"]) == ["actions/checkout", "murtuza777/contexer-agent/issue/publish"]
+    assert _uses(publish["steps"]) == ["actions/checkout", "contexer-agent/contexer-agent/issue/publish"]
     checkout = publish["steps"][0]
     assert checkout["with"] == {"persist-credentials": False}  # the default branch as it is, never the change
     # It runs when the first job failed too (a run that did not pass still opens a draft), not when it found nothing to do.

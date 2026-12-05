@@ -49,7 +49,7 @@ if TYPE_CHECKING:
     from contexer.gate.models import RunResult
     from contexer.intent.store import IntentSpec
 
-PROJECT_URL = "https://github.com/murtuza777/contexer-agent"
+PROJECT_URL = "https://github.com/contexer-agent/contexer-agent"
 _BOT = ("Contexer", "contexer@users.noreply.github.com")
 
 

@@ -56,7 +56,7 @@ def _outcome(ctx: RunContext, state: LoopState, attempts: list[Attempt]) -> RunO
 CRASH_FILE = "crash.txt"
 
 
-ISSUES_URL = "https://github.com/murtuza777/contexer-agent/issues"
+ISSUES_URL = "https://github.com/contexer-agent/contexer-agent/issues"
 
 
 def stopped_outcome(ctx: RunContext) -> RunOutcome:

@@ -31,7 +31,7 @@ You should see `contexer 0.7.0` or newer.
 - The package is `contexer-agent`. `pip install contexer` installs a different
   project that owns that name on PyPI.
 - For the newest code before a release, install from GitHub:
-  `uv tool install "git+https://github.com/murtuza777/contexer-agent.git#subdirectory=contexer-agent"`.
+  `uv tool install "git+https://github.com/contexer-agent/contexer-agent.git#subdirectory=contexer-agent"`.
 
 #### If the install fails on Windows
 
@@ -216,7 +216,7 @@ the checks appears; reply `/contexer approve` to have it built.
 ## As a developer
 
 ```bash
-git clone https://github.com/murtuza777/contexer-agent.git
+git clone https://github.com/contexer-agent/contexer-agent.git
 cd contexer-agent/contexer-agent
 python -m venv .venv
 source .venv/bin/activate         # Windows PowerShell: .venv\Scripts\Activate.ps1

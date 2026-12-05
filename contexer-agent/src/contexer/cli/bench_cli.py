@@ -118,7 +118,7 @@ def bench(
     if not root.is_dir():
         raise typer.BadParameter(
             f"no fixtures directory at {root}. The benchmark's apps live in the repository: clone "
-            "https://github.com/murtuza777/contexer-agent and run it from contexer-agent/, or pass --fixtures"
+            "https://github.com/contexer-agent/contexer-agent and run it from contexer-agent/, or pass --fixtures"
         )
 
     if sample is not None and suite == "gate":
