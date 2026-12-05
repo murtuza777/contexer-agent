@@ -121,6 +121,20 @@ class ContractStore:
             candidate, n = f"{base}-{n}", n + 1
         return candidate
 
+    def contract_file(self, contract_id: str) -> Path:
+        """The file of the project's contract of this id, whether or not it can be read. An id is a name, never a path."""
+        path = self.path_for(contract_id)
+        if not _is_an_id(contract_id) or not path.is_file():
+            known = ", ".join(c.id for c in self.readable()[0]) or "none"
+            raise _NoSuchContract(f"No contract '{contract_id}' in {self.root} (known: {known})")
+        return path
+
+    def remove(self, contract_id: str) -> Path:
+        """Delete the project's contract of this id, readable or not; the file that is gone. Asking first is the caller's."""
+        path = self.contract_file(contract_id)
+        path.unlink()
+        return path
+
     def approve(self, ref: str, by: str | None = None) -> Contract:
         """Approve at the current content. ``by`` defaults to the git user; ``AUTOMATIC_APPROVAL`` when nobody read it."""
         # Written to the file it was read from. It used to be written to the file its "id" names, so approving

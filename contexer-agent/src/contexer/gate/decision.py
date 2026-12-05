@@ -59,7 +59,12 @@ def decide(
             escalate("error", f"[{cid}] {outcome.error}")
             continue
         if require_approval and outcome.status == "draft":
-            escalate("needs_action", f"[{cid}] is a draft; approve it with `contexer contract approve {cid}`.")
+            # A draft nobody wants (a goal that was tried once) kept every later gate at "needs action".
+            escalate(
+                "needs_action",
+                f"[{cid}] is a draft; approve it with `contexer contract approve {cid}`, or remove it with "
+                f"`contexer contract remove {cid}`.",
+            )
         elif require_approval and outcome.status == "modified":
             escalate("needs_action", f"[{cid}] changed after it was approved; review and re-approve it.")
 

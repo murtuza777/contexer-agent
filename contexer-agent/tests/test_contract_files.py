@@ -497,3 +497,97 @@ def test_under_block_a_replay_does_not_pass_a_criterion_that_has_no_check_from_t
 
     overridden = _invoke("replay", "--dir", str(project), "--trace", "off", "--judged", "advisory")
     assert overridden.exit_code == 0, overridden.output
+
+
+# -- a contract nobody wants any more (`contexer contract remove`, DX-20) -----------------------------------
+
+
+def _a_draft(project: Path, name: str = "page-says-hello") -> Path:
+    """A draft beside the approved contract, as a run that nobody approved leaves one."""
+    data = json.loads(_file(project).read_text(encoding="utf-8"))
+    del data["approval"]
+    data["id"], data["goal"] = name, "The page says hello"
+    _file(project, name).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return _file(project, name)
+
+
+def test_contract_remove_deletes_a_draft_without_asking(project: Path) -> None:
+    draft = _a_draft(project)
+
+    result = _invoke("contract", "remove", "page-says-hello", "--dir", str(project))
+
+    assert result.exit_code == 0, result.output
+    assert "Removed" in result.output and "page-says-hello" in _said(result.output)
+    assert not draft.exists() and _file(project).exists()  # the other contract is not touched
+    assert [c.id for c in ContractStore(project).list()] == [CONTRACT_ID]
+
+
+def test_contract_remove_asks_before_an_approved_contract(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contexer.cli import test_cli
+
+    monkeypatch.setattr(test_cli, "is_interactive", lambda: True)
+
+    kept = CliRunner().invoke(app, ["contract", "remove", CONTRACT_ID, "--dir", str(project)], input="n\n")
+    assert kept.exit_code == 0, kept.output
+    assert "approved" in kept.output and "7checks" in _said(kept.output)  # what would be lost is said in the question
+    assert "Nothing was removed" in kept.output and _file(project).exists()
+
+    removed = CliRunner().invoke(app, ["contract", "remove", CONTRACT_ID, "--dir", str(project)], input="y\n")
+    assert removed.exit_code == 0, removed.output
+    assert not _file(project).exists()
+
+
+def test_contract_remove_does_not_remove_an_approved_contract_when_nobody_can_answer(project: Path) -> None:
+    result = _invoke("contract", "remove", CONTRACT_ID, "--dir", str(project))  # no terminal, no --yes
+
+    assert result.exit_code == 2, result.output
+    assert "Nothing was removed" in result.output and "--yes" in result.output
+    assert _file(project).exists()
+
+    yes = _invoke("contract", "remove", CONTRACT_ID, "--dir", str(project), "--yes")
+    assert yes.exit_code == 0, yes.output
+    assert not _file(project).exists()
+
+
+def test_contract_remove_asks_about_a_file_it_cannot_read_and_can_remove_it(project: Path) -> None:
+    """The error for such a file says to correct it or remove it. Whether it was approved cannot be known, so it asks."""
+    draft = _a_draft(project, "old-feature")
+    _cut_off(draft)
+
+    unanswered = _invoke("contract", "remove", "old-feature", "--dir", str(project))
+    assert unanswered.exit_code == 2, unanswered.output
+    assert "cannotberead" in _said(unanswered.output) and draft.exists()
+
+    result = _invoke("contract", "remove", "old-feature", "--dir", str(project), "--yes")
+    assert result.exit_code == 0, result.output
+    assert not draft.exists()
+    assert _invoke("contract", "list", "--dir", str(project)).exit_code == 0  # the project's contracts can be read again
+
+
+@pytest.mark.parametrize("name", ["no-such-contract", "../../index", "..\\..\\index", "todo-basics.json"])
+def test_contract_remove_takes_the_id_of_a_contract_of_the_project_and_nothing_else(project: Path, name: str) -> None:
+    before = sorted(p.relative_to(project).as_posix() for p in project.rglob("*") if p.is_file())
+
+    result = _invoke("contract", "remove", name, "--dir", str(project), "--yes")
+
+    assert result.exit_code == 3, result.output
+    _a_sentence(result)
+    assert "Nocontract" in _said(result.output)
+    assert sorted(p.relative_to(project).as_posix() for p in project.rglob("*") if p.is_file()) == before
+
+
+def test_the_gate_says_that_a_draft_can_be_approved_or_removed() -> None:
+    from contexer.contract import Contract
+    from contexer.gate import ContractOutcome, decide
+    from contexer.verification.checks import CheckResult
+    from contexer.verification.models import AcceptanceCriterion, CriterionResult, VerificationResult
+
+    proven = CriterionResult(criterion_id="a", description="a", passed=True, method="assertion", check_result=CheckResult(criterion_id="a", passed=True))
+    draft = Contract(id="page-says-hello", goal="g", criteria=[AcceptanceCriterion(id="a", description="a")])
+    outcome = ContractOutcome(contract=draft, verification=VerificationResult(passed=True, criteria_results=[proven]))
+
+    decision = decide([outcome])
+
+    assert decision.outcome == "needs_action"
+    assert "contexer contract approve page-says-hello" in decision.reasons[0]
+    assert "contexer contract remove page-says-hello" in decision.reasons[0]

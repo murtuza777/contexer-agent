@@ -557,6 +557,43 @@ def contract_show(contract_id: str, project_dir: Path = DirOption) -> None:
     print_checklist(console, contract)
 
 
+@contract_app.command("remove")
+def contract_remove(
+    contract_id: str,
+    project_dir: Path = DirOption,
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask before removing a contract that was approved."),
+) -> None:
+    """Remove a contract. A draft is removed at once; a contract that was approved is asked about first."""
+    from contexer.cli.test_cli import is_interactive
+
+    console = Console()
+    store = ContractStore(project_dir)
+    try:
+        path = store.contract_file(contract_id)  # an id of this project; never a path
+    except ContractError as exc:
+        Console(stderr=True).print(f"[red]✗[/] {escape(str(exc))}")
+        raise typer.Exit(code=3) from exc
+    try:
+        contract = store.load(contract_id)
+        # What is lost with it, said before the question. A draft guards nothing yet.
+        was = {"draft": "", "approved": "is approved", "modified": "was approved and has changed since"}[contract.status]
+        count = f"{len(contract.criteria)} check{'' if len(contract.criteria) == 1 else 's'}"
+        losing = f"{contract_id} {was} ({count}): removing it takes that out of every replay." if was else ""
+    except ContractError as exc:
+        losing = f"{contract_id} cannot be read, so whether it was approved is not known: {exc}."
+    if losing and not yes:
+        console.print(escape(losing))
+        if not is_interactive():
+            term.note(console, "warn", "Nothing was removed: nobody is at the terminal to confirm. Pass --yes to remove it.")
+            raise typer.Exit(code=2)
+        if not typer.confirm("Remove it?", default=False):
+            console.print("Nothing was removed.")
+            return
+    store.remove(contract_id)
+    console.print(f"{term.mark('pass')} Removed [bold]{escape(contract_id)}[/] [dim]({escape(str(path))})[/]")
+    console.print("[dim]If the file was committed, commit its removal too, or the gate still replays it.[/]")
+
+
 @contract_app.command("approve")
 def contract_approve(
     contract_id: str,
