@@ -143,3 +143,118 @@ def test_doctor_warns_about_credentials_written_into_contexer_toml(tmp_path: Pat
     (tmp_path / "contexer.toml").write_text(SIGN_IN.replace("${DOCTOR_EMAIL}", "a@b.co").replace("${DOCTOR_PASSWORD}", "pw"), encoding="utf-8")
     result = CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)])
     assert "credentials written in contexer.toml" in _flat(result.output)
+
+
+# -- whether the provider answers (DX-17) --------------------------------------------------------------
+
+
+def _asking(monkeypatch: pytest.MonkeyPatch, handler) -> list[str]:
+    """Doctor's one request to the provider goes to ``handler`` instead of the network. Returns the addresses asked."""
+    import httpx
+
+    from contexer.cli import doctor_cli
+
+    asked: list[str] = []
+    real = doctor_cli.ask_provider
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        return handler(request)
+
+    monkeypatch.setattr(doctor_cli, "ask_provider", lambda choice: real(choice, httpx.MockTransport(answer)))
+    return asked
+
+
+def _ollama(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from tests.opencode_models import nothing_chosen
+
+    nothing_chosen(monkeypatch, tmp_path)
+    monkeypatch.setenv("CONTEXER_LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("CONTEXER_LLM_MODEL", "llama3")
+
+
+def test_doctor_warns_when_the_saved_provider_does_not_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from contexer.cli import doctor_cli
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("All connection attempts failed", request=request)
+
+    _ollama(monkeypatch, tmp_path)
+    asked = _asking(monkeypatch, refuse)
+
+    findings = {f.area: f for f in doctor_cli._model_findings("ollama", "llama3")}
+
+    provider = findings["Provider"]
+    assert provider.status == "warn"
+    assert "could not reach Ollama (local) at http://localhost:11434/v1" in provider.detail
+    assert "contexer setup" in provider.fix and "contexer run" in provider.fix
+    assert asked == ["http://localhost:11434/v1/models"]  # one request, and the model's record did not ask again
+    assert findings["Tool calling"].status == "ok"  # what is not known stays assumed, as before
+    assert doctor_cli.PROVIDER_TIMEOUT <= 10  # doctor stays quick when nothing answers
+
+
+def test_doctor_says_the_provider_answers_and_reads_the_model_from_that_one_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from contexer.cli import doctor_cli
+
+    _ollama(monkeypatch, tmp_path)
+    asked = _asking(monkeypatch, lambda _request: httpx.Response(200, json={"data": [{"id": "llama3", "context_length": 8192}]}))
+
+    findings = {f.area: f for f in doctor_cli._model_findings("ollama", "llama3")}
+
+    assert findings["Provider"].status == "ok" and "http://localhost:11434/v1" in findings["Provider"].detail
+    assert "8,192 tokens" in findings["Context window"].detail
+    assert len(asked) == 1
+
+
+def test_doctor_warns_when_the_provider_refuses_the_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    from contexer.cli import doctor_cli
+    from tests.opencode_models import nothing_chosen
+
+    nothing_chosen(monkeypatch, tmp_path)
+    monkeypatch.setenv("CONTEXER_LLM_PROVIDER", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-not-a-real-key-0000")
+    _asking(monkeypatch, lambda _request: httpx.Response(401, json={"error": "invalid key"}))
+
+    provider = {f.area: f for f in doctor_cli._model_findings("groq", "llama-x")}["Provider"]
+
+    assert provider.status == "warn" and "Groq rejected the key (HTTP 401)" in provider.detail
+    assert "gsk-not-a-real-key-0000" not in provider.detail + provider.fix
+
+
+def test_doctor_asks_nothing_of_a_provider_with_no_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The `claude-code` provider is a CLI and a login: there is no address to ask, and doctor starts no `claude`."""
+    import httpx
+
+    from contexer.cli import doctor_cli
+    from tests.opencode_models import nothing_chosen
+
+    nothing_chosen(monkeypatch, tmp_path)
+    monkeypatch.setenv("CONTEXER_LLM_PROVIDER", "claude-code")
+    asked = _asking(monkeypatch, lambda _request: httpx.Response(500))
+
+    areas = [f.area for f in doctor_cli._model_findings("claude-code", "default")]
+
+    assert "Provider" not in areas and asked == []
+
+
+def test_the_whole_doctor_is_ready_with_a_warning_that_names_the_provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("All connection attempts failed", request=request)
+
+    (tmp_path / "index.html").write_text("<h1>hi</h1>", encoding="utf-8")
+    _ollama(monkeypatch, tmp_path)
+    _asking(monkeypatch, refuse)
+
+    result = CliRunner().invoke(app, ["doctor", "--dir", str(tmp_path)])
+    out = _flat(result.output)
+
+    assert result.exit_code == 0, result.output  # a warning: replaying approved checks needs no model
+    assert "ollama · llama3" in out and "could not reach Ollama (local) at http://localhost:11434/v1" in out

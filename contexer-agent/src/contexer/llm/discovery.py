@@ -15,6 +15,8 @@ import httpx
 from contexer.llm.catalog import ProviderSpec, is_azure, normalize_endpoint
 
 ANTHROPIC_VERSION = "2023-06-01"
+# Seconds one request to a provider may take, unless the caller cannot wait that long (`contexer doctor`).
+REQUEST_TIMEOUT = 30.0
 
 
 class DiscoveryError(Exception):
@@ -46,9 +48,11 @@ def _headers(spec: ProviderSpec, api_key: str | None) -> dict[str, str]:
     return {"Authorization": f"Bearer {api_key}"}
 
 
-def _get(url: str, spec: ProviderSpec, api_key: str | None, transport: httpx.BaseTransport | None) -> Any:
+def _get(
+    url: str, spec: ProviderSpec, api_key: str | None, transport: httpx.BaseTransport | None, timeout: float = REQUEST_TIMEOUT
+) -> Any:
     try:
-        with httpx.Client(timeout=30, transport=transport) as client:
+        with httpx.Client(timeout=timeout, transport=transport) as client:
             response = client.get(url, headers=_headers(spec, api_key))
     except httpx.HTTPError as exc:
         raise ProviderUnreachable(f"could not reach {spec.label} at {url}: {exc}") from exc
@@ -68,6 +72,7 @@ def list_models(
     api_key: str | None = None,
     base_url: str | None = None,
     transport: httpx.BaseTransport | None = None,
+    timeout: float = REQUEST_TIMEOUT,
 ) -> list[ModelInfo]:
     """The provider's models, newest first when it says when they were created.
 
@@ -85,13 +90,13 @@ def list_models(
     if is_azure(root):
         root = normalize_endpoint(root)
         try:
-            return _azure_deployments(root, spec, api_key, transport)
+            return _azure_deployments(root, spec, api_key, transport, timeout)
         except ProviderUnreachable:
             raise  # a dropped connection is not "this resource names no deployments"
         except DiscoveryError:
-            _get(f"{root}/models", spec, api_key, transport)  # still says whether the key is good
+            _get(f"{root}/models", spec, api_key, transport, timeout)  # still says whether the key is good
             return []
-    return _newest_first(_get(f"{root}/models", spec, api_key, transport))
+    return _newest_first(_get(f"{root}/models", spec, api_key, transport, timeout))
 
 
 # The newest API version that lists deployments with only the resource's key. Seen to answer on
@@ -101,11 +106,11 @@ AZURE_DEPLOYMENTS_API = "2023-03-15-preview"
 
 
 def _azure_deployments(
-    root: str, spec: ProviderSpec, api_key: str | None, transport: httpx.BaseTransport | None
+    root: str, spec: ProviderSpec, api_key: str | None, transport: httpx.BaseTransport | None, timeout: float = REQUEST_TIMEOUT
 ) -> list[ModelInfo]:
     """The deployments of the Azure resource whose OpenAI-compatible root is ``root`` (``.../openai/v1``)."""
     resource = root[: -len("/v1")]
-    models = _newest_first(_get(f"{resource}/deployments?api-version={AZURE_DEPLOYMENTS_API}", spec, api_key, transport))
+    models = _newest_first(_get(f"{resource}/deployments?api-version={AZURE_DEPLOYMENTS_API}", spec, api_key, transport, timeout))
     for model in models:
         model.base = str(model.raw.get("model") or "") or None
     return models

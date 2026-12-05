@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 from contexer.config.settings import DEFAULT_OPENROUTER_MODEL, OPENROUTER_FREE_ROUTER, ContexerConfig, load_config
 from contexer.llm import discovery
 from contexer.llm.base import LLMAuthenticationError, LLMError, sanitize_sensitive_text
-from contexer.llm.capabilities import ModelCapabilities, model_capabilities
+from contexer.llm.capabilities import ModelCapabilities, capabilities_of, model_capabilities
 from contexer.llm.catalog import ProviderSpec, is_azure, normalize_endpoint, provider_spec
 
 if TYPE_CHECKING:
@@ -417,6 +417,26 @@ def describe_model(model: Any) -> str:
     inner = getattr(model, "bound", model)
     name = getattr(inner, "model_name", None) or getattr(inner, "model", None)
     return f"model '{name}'" if isinstance(name, str) and name else f"model {type(inner).__name__}"
+
+
+def model_failed(model: Any, error: str) -> str:
+    """What to say when a call to Contexer's own model failed: which model, where it is, what came back, what to type.
+
+    ``ollama model 'llama3' at http://localhost:11434/v1`` when the model was built by ``build_model``
+    (its record names the provider); the model alone otherwise. Seen on 0.9.0 with a local model that
+    was not running: a run ended "write the goal more concretely" and a test "Could not test:
+    Connection error.", and neither said what could not be reached.
+    """
+    inner = getattr(model, "bound", model)
+    address = getattr(inner, "openai_api_base", None) or getattr(inner, "anthropic_api_url", None)
+    who = f"{capabilities_of(model).provider} {describe_model(model)}".strip()
+    if isinstance(address, str) and address:
+        who += f" at {address.rstrip('/')}"
+    said = error.strip().rstrip(".") or "no answer"
+    return (
+        f"Contexer's own model could not be used: {who} failed with \"{said}\". Next: `contexer doctor` says whether "
+        "it can be reached, and `contexer setup` chooses another model."
+    )
 
 
 def effort_of(model: Any) -> str | None:

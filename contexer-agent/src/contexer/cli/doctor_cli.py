@@ -24,9 +24,14 @@ from contexer.llm import discovery
 from contexer.llm.capabilities import ModelCapabilities, model_capabilities
 
 if TYPE_CHECKING:
+    import httpx
+
     from contexer.config.project import AuthSettings, ProjectConfig
+    from contexer.llm.chat import ModelChoice
 
 Status = Literal["ok", "warn", "fail"]
+# Seconds doctor waits for the provider's model list: a provider that is not there must not make doctor slow.
+PROVIDER_TIMEOUT = 8.0
 _MARK = {"ok": "pass", "warn": "warn", "fail": "fail"}
 
 
@@ -356,11 +361,52 @@ def _record(provider: str, model: str) -> ModelCapabilities:
         return ModelCapabilities(provider=provider, model=model)
 
 
+def ask_provider(choice: ModelChoice, transport: httpx.BaseTransport | None = None) -> list[discovery.ModelInfo] | None:
+    """The provider's model list: the one free request `contexer models` makes, with a short wait. No model is called.
+
+    None for a provider with no address to ask (`claude-code` is a CLI with its own login, and doctor starts
+    no `claude`). Raises ``discovery.DiscoveryError`` when the provider cannot be reached or refuses the key.
+    """
+    if choice.spec.cli:
+        return None
+    return discovery.list_models(choice.spec, choice.api_key, choice.base_url or None, transport, timeout=PROVIDER_TIMEOUT)
+
+
 def _model_findings(provider: str, model: str) -> list[Finding]:
-    """Each capability of the configured model and where it is known from (no model request is made)."""
-    record = _record(provider, model)
+    """Whether the configured model's provider answers, then each capability of the model and where it is known from.
+
+    The provider is asked once for its model list, and the model's record is read from that answer. A
+    provider that does not answer is a warning, not a tick beside the model: seen on 0.9.0, a saved local
+    model that was not running had every line green, and the run then ended as if the goal were at fault.
+    """
+    from contexer.llm.base import LLMError
+    from contexer.llm.chat import resolve_model
+
+    reached: list[Finding] = []
+    try:
+        choice = resolve_model(provider, model or None)  # the key and the endpoint a run would use
+    except (ValueError, LLMError):  # a provider outside the catalog, or one with no key or endpoint yet
+        record = ModelCapabilities(provider=provider, model=model)
+    else:
+        listed: list[discovery.ModelInfo] | None
+        try:
+            listed = ask_provider(choice)
+            if listed is not None:
+                reached.append(Finding("Provider", "ok", f"{choice.spec.label} answers at {choice.base_url}"))
+        except discovery.DiscoveryError as exc:
+            listed = []  # it was asked once: the record below does not ask again
+            reached.append(
+                Finding(
+                    "Provider",
+                    "warn",
+                    str(exc),
+                    "`contexer run` and `contexer test` cannot draft or test until it answers: start it, or correct "
+                    "the address or the key with `contexer setup`",
+                )
+            )
+        record = model_capabilities(choice.spec.id, choice.model, api_key=choice.api_key, base_url=choice.base_url, models=listed)
     rows = record.rows()[1:]  # tool calling has its own line: it is the one that can stop the agents
-    return [_tool_calling_finding(record), *[Finding(name, "ok", f"{value} ({origin})") for name, value, origin in rows]]
+    return [*reached, _tool_calling_finding(record), *[Finding(name, "ok", f"{value} ({origin})") for name, value, origin in rows]]
 
 
 def _tool_calling_finding(record: ModelCapabilities) -> Finding:

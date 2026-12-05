@@ -482,7 +482,7 @@ class _Job:
         except (LLMError, ValueError) as exc:
             result.works, result.outcome, result.tester_error = carried_works, "could_not_test", str(exc)
             return
-        from contexer.llm.chat import describe_model
+        from contexer.llm.chat import describe_model, model_failed
 
         models = self.models
         steps = self.agent_steps.get("tester", DEFAULT_MAX_STEPS)
@@ -607,6 +607,8 @@ class _Job:
             self._write_fix_prompt(failures, diagnosis.brief, spec, [w.title for w in result.works])
         elif tested.status == "model_error":
             result.outcome = "could_not_test"  # nothing can be said about an app the tester could not finish testing
+            # "Connection error." alone does not say whether the app or the model was not there: name the model.
+            result.tester_error = model_failed(models.get("tester") or chat, tested.error).rstrip(".")
         elif not (result.works or result.explained or result.set_aside or result.unconfirmed):
             # Seen on a real app: the tester opened an address that was a guess, met "Page not found" and
             # submitted. "No confirmed bugs" was true and said nothing: not one behaviour had been checked.

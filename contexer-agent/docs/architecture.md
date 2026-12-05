@@ -2167,9 +2167,19 @@ lines: what happened and why, `Next:` with the next step, and `Exit code
 N.` With `--json` it goes to stderr.
 
 `contexer doctor` checks Python, Chromium (launching it), git, Node, saved
-settings, the drafting model, coding agents, OpenRouter's free requests, the
-GitHub token, how the project starts, its contracts and its sign-in secrets,
-and prints the fix under each problem.
+settings, the drafting model, whether its provider answers, coding agents,
+OpenRouter's free requests, the GitHub token, how the project starts, its
+contracts and its sign-in secrets, and prints the fix under each problem. The
+provider is asked once for its model list (`ask_provider`, the request
+`contexer models` makes, with an 8 second wait); the model's record is read
+from that answer, and a provider that cannot be reached or refuses the key is
+a warning. The `claude-code` provider has no address and is not asked.
+
+When a call to Contexer's own model fails, the reason names the model, its
+provider and its address and gives the next commands (`llm/chat.py:
+model_failed`): a run that could draft no check for that reason does not say
+the goal should be rewritten, and `contexer test` does not end on the
+provider's bare error.
 
 ## 16. Configuration reference
 
