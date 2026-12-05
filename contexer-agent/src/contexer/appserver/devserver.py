@@ -37,13 +37,17 @@ _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _ANNOUNCED_URL = re.compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0):(\d{2,5})")
 # What the words in front of an address say when the address is not the app's: it is where something points
 # (`/api -> http://...`, an arrow with text before it; Vite's own `➜  Local:` is another character), or it is
-# the address of something started beside the app. Cheap and not complete: a line this does not know is still
+# the address of a tool started beside the app. Cheap and not complete: a line this does not know is still
 # held back by the three other conditions in `_wait_until_ready`.
 _NOT_THE_APP = re.compile(
     r"\S\s*(?:->|=>|→)"
-    r"|\b(?:prox(?:y|ying|ied)|upstream|target|forward(?:ing|ed|s)?|api|backend|studio|emulators?|inspector|devtools|graphql)\b",
+    r"|\b(?:prox(?:y|ying|ied)|upstream|target|forward(?:ing|ed|s)?|studio|emulators?|inspector|devtools)\b",
     re.IGNORECASE,
 )
+# Words a server uses for itself that usually mean "the API beside the app". An app that is only an API, or that
+# calls itself a backend, says the same, so such an address is set aside and not dropped: it is the last resort
+# of a server that opened no other port (`DevServer._moved`).
+_AN_API = re.compile(r"\b(?:api|backend|graphql)\b", re.IGNORECASE)
 # How long the port the dev server was given is tried alone, before an address its log names may stand in
 # for it. Dev servers listen within a few seconds, and one that builds first (Angular, a large webpack app)
 # within half a minute; until then an address in the log is more likely another program's than the app's.
@@ -239,7 +243,7 @@ class DevServer:
                     return self._settled(client, base, path)
                 # Another program can take the port in the moment after it was seen free: then it is not the app's.
                 if time.monotonic() >= alone_until and (port_says != _BUILDING or self._ours(self.plan.port) is False):
-                    moved = self._moved(client, path)
+                    moved = self._moved(client, path, last_resort=port_says == _CLOSED)
                     if moved is not None:
                         return moved
                 time.sleep(0.5)
@@ -272,36 +276,69 @@ class DevServer:
                 says = _NO_PAGE
         return None, says
 
-    def _moved(self, client: httpx.Client, path: str) -> str | None:
-        """The address of an app that is not on the port its command was given, when the log names one that answers."""
-        for port in self._announced_ports():
+    def _moved(self, client: httpx.Client, path: str, last_resort: bool = False) -> str | None:
+        """The address of an app that is not on the port its command was given, when the log names one that answers.
+
+        ``last_resort``: nothing listens on the given port. If the log then names no address that may be the
+        app's, the ones a server gave itself as an API or a backend are tried: a server that ignores ``PORT``
+        and says only "Backend running on ..." is the app, and was not found at all. Such an address is
+        used when a process of the started tree listens there, or when the system cannot say who does, and
+        the run is told which of the two it was.
+        """
+        ports, set_aside = self._announced()
+        not_here = f"`{self.plan.display}` does not serve the app on port {self.plan.port}, the port it was given. "
+        for port in ports:
             if self._ours(port) is False:
                 continue  # another program listens there
             base, _ = self._answering(client, port, path)
             if base is not None:
                 url = self._settled(client, base, path)
+                self.on_status(not_here + f"Its log names {url} and the app answers there, so the run uses that address")
+                return url
+        for port in set_aside if last_resort and not ports else []:
+            ours = self._ours(port)
+            if ours is False:
+                continue
+            base, _ = self._answering(client, port, path)
+            if base is not None:
+                url = self._settled(client, base, path)
+                whose = (
+                    "a process it started listens there"
+                    if ours
+                    else "this system cannot say which program listens there (pass --url if it is not the app)"
+                )
                 self.on_status(
-                    f"`{self.plan.display}` does not serve the app on port {self.plan.port}, the port it was given. "
-                    f"Its log names {url} and the app answers there, so the run uses that address"
+                    not_here + f"The only address its log names is {url}, on a line that calls it an API or a backend: "
+                    f"it answers and {whose}, so the run uses that address"
                 )
                 return url
         return None
 
     def _announced_ports(self) -> list[int]:
-        """The ports of this machine the log names, other than the given one, that may be the app's.
+        """The ports of this machine the log names, other than the given one, that may be the app's."""
+        return self._announced()[0]
 
-        Left out: an address whose line gives it to something else. That is read from the words between
-        the address before it on the line (or the start of the line) and the address itself.
+    def _announced(self) -> tuple[list[int], list[int]]:
+        """The ports the log names that may be the app's, and the ones set aside as a last resort.
+
+        Read from the words between the address before it on the line (or the start of the line) and the
+        address itself. Left out of both: an address those words give to something else (``_NOT_THE_APP``).
+        Set aside: one a server gives itself under a name an app rarely has (``_AN_API``), unless
+        another line names it plainly.
         """
         ports: list[int] = []
+        set_aside: list[int] = []
         for line in self.log_tail(200).splitlines():
             label_from = 0
             for match in _ANNOUNCED_URL.finditer(line):
                 label, label_from = line[label_from : match.start()], match.end()
                 port = int(match.group(1))
-                if port != self.plan.port and port not in ports and not _NOT_THE_APP.search(label):
-                    ports.append(port)
-        return ports
+                if port == self.plan.port or _NOT_THE_APP.search(label):
+                    continue
+                into = set_aside if _AN_API.search(label) else ports
+                if port not in into:
+                    into.append(port)
+        return ports, [port for port in set_aside if port not in ports]
 
     def _ours(self, port: int) -> bool | None:
         """Whether a process this server started listens on ``port``; ``None`` when that cannot be told."""

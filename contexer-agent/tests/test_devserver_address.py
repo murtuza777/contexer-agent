@@ -197,6 +197,57 @@ def test_a_given_port_with_no_page_does_not_make_a_proxy_target_the_app(
         server.stop()
 
 
+def test_a_server_that_ignores_its_port_and_calls_itself_a_backend_is_still_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``flask run`` that ignores PORT and whose only line is "Backend running on ...". The word set the address
+    aside, nothing else named one, and the start failed after the whole wait."""
+    monkeypatch.setattr(devserver, "_OWN_PORT_ALONE", 1.0)
+    moved = free_port()
+    server, said = _stand_in(tmp_path, moved, "--move", "--say", "Backend running on http://localhost:{other}")
+    try:
+        url = server.start()
+        assert httpx.URL(url).port == moved
+        assert httpx.get(url).text == "THE APP"
+        assert len(said) == 2 and url in said[1] and "API or a backend" in said[1], said
+        # Where the system cannot say who listens there, the run says that too.
+        assert ("cannot say" in said[1]) == (not CAN_ASK), said
+    finally:
+        server.stop()
+
+
+def test_a_proxy_target_never_stands_in_even_when_the_same_command_started_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An address a line points at is not a server saying where it is: it is no last resort either."""
+    monkeypatch.setattr(devserver, "_OWN_PORT_ALONE", 0.5)
+    server, said = _stand_in(
+        tmp_path, free_port(), "--sidecar", "--say", "[proxy] /api -> http://localhost:{other}", "--own-after", "-1", ready_timeout=8
+    )
+    try:
+        with pytest.raises(DevServerError, match=f"did not answer on port {server.plan.port}"):
+            server.start()
+        assert len(said) == 1
+    finally:
+        server.stop()
+
+
+@pytest.mark.parametrize(
+    ("line", "last_resort"),
+    [
+        ("API listening at http://localhost:{other}", True),
+        ("Backend running on http://localhost:{other}", True),
+        ("GraphQL server ready at http://localhost:{other}/", True),
+        ("[api] Server listening at http://localhost:{other}", True),
+        ("[proxy] /api -> http://localhost:{other}", False),
+        ("Prisma Studio is up on http://localhost:{other}", False),
+        ("View Emulator UI at http://127.0.0.1:{other}/", False),
+    ],
+)
+def test_an_address_a_server_gives_itself_under_another_name_is_kept_as_a_last_resort(tmp_path: Path, line: str, last_resort: bool) -> None:
+    server = DevServer(StartPlan(argv=["x"], display="x", port=5199, cwd=tmp_path))
+    server._record(line.format(other=6001))
+    assert server._announced() == ([], [6001] if last_resort else [])
+    server._record("  Local:   http://localhost:6001/")  # a line that names it plainly makes it a candidate like any other
+    assert server._announced() == ([6001], [])
+
+
 @pytest.mark.skipif(not CAN_ASK, reason="this system is not asked which process listens on a port")
 def test_an_address_another_program_listens_on_never_stands_in_for_the_app(
     tmp_path: Path, someone_else: int, monkeypatch: pytest.MonkeyPatch
