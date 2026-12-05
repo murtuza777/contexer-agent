@@ -67,6 +67,7 @@ from contexer.crew.reviewer import (
     review_repair_prompt,
     settle_proofs,
 )
+from contexer.crew.transcript import Masker
 from contexer.crew.triage import DEFAULT_MAX_STEPS as DEFAULT_TRIAGE_STEPS
 from contexer.crew.triage import MOVE_LABELS, AttemptView, Situation, TriageDecision, legal_moves, triage
 from contexer.crew.untrusted import quoted_goal
@@ -434,6 +435,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             turn_line(turn, changed),
             n=n,
             status=turn.status,
+            # Why it did not complete, for the screen; the run knows its secrets and takes them out.
+            error=Masker(ctx.secrets()).text(turn.error) if turn.error and not turn.ok else None,
             seconds=round(turn.duration_seconds, 1),
             cost_usd=turn.cost_usd,
             files=len(changed),
@@ -441,12 +444,17 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             tool_calls=turn.tool_calls,
             tokens=turn.tokens,
         )
-        if turn.status == "timeout" and changed:
-            # The adapter says so (AgentTurn.status). The files are checked as they are; a pass on them is still
-            # a pass, and the end of the run says the agent never said it was done (facts.py: _caveats).
+        if (turn.status == "timeout" or turn.stopped_early) and changed:
+            # The adapter says so (AgentTurn.status, or stopped_early for a turn ended for another reason). The
+            # files are checked as they are; a pass on them is still a pass, and the end of the run says the
+            # agent never said it was done (facts.py: _caveats).
+            stopped = (
+                f"because {turn.stopped_early}" if turn.stopped_early
+                else f"at its time limit ({ctx.settings.turn_timeout:g} s)"
+            )  # fmt: skip
             ctx.event(
                 "strategy",
-                f"The coding agent was stopped at its time limit ({ctx.settings.turn_timeout:g} s) before it said it was done. "
+                f"The coding agent was stopped {stopped} before it said it was done. "
                 "The checks are replayed on the files as it left them.",
             )
         updates: dict[str, Any] = {

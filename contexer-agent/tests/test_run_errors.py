@@ -117,6 +117,20 @@ def test_a_goal_with_no_model_to_draft_its_checks_stops_before_the_app_starts_an
     assert "Not started" not in _plain(again.output)
 
 
+def test_a_turns_file_that_cannot_be_used_gets_a_next_step_about_the_file(project: Path, tmp_path: Path) -> None:
+    """DX-13: the next step named `--agent`, which was right, and pointed away from the file that was wrong."""
+    turns = tmp_path / "turns.json"
+    turns.write_text("not json", encoding="utf-8")
+    result = CliRunner().invoke(
+        cli, ["run", "--dir", str(project), "--agent", "scripted", "--model", str(turns), "--contract", CONTRACT_ID]
+    )
+    assert result.exit_code == 2, result.output
+    out = _assert_form(result.output, "Not started", 2)
+    # A long temp path is folded by the terminal, so the file's name is looked for with the folds taken out.
+    assert "turns.json" in out.replace(" ", "") and "JSON list" in out.split("Next:")[1]
+    assert "--agent takes" not in out
+
+
 def test_opencode_with_no_model_to_build_with_is_refused_before_anything_is_drafted_or_spent(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

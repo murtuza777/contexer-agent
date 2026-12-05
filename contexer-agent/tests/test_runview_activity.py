@@ -168,6 +168,17 @@ def test_the_line_that_stays_has_the_calls_and_the_tokens_of_the_turn() -> None:
     assert not any("npm test" in line or "tool call" in line or "token" in line for line in lines)
 
 
+def test_a_turn_that_did_not_complete_says_why_on_the_screen() -> None:
+    """Found in review before 0.9.1: the reason was in the trace and in run.json, and the screen said only "failed"."""
+    view, console = _view()
+    _start(view)
+    why = "azure/gpt-5.4 sent nothing for 4m 00s, so the turn was stopped. OpenCode reported: Too Many Requests (retry 6)."
+    _send(view, "agent-done", "x", at=250, n=1, status="failed", seconds=250.0, cost_usd=None, files=2, spent_usd=0.0, tool_calls=3, error=why)
+    shown = " ".join(console.export_text().split())
+    assert "failed · 2 files changed · 3 tool calls · 4m 10s" in shown
+    assert "sent nothing for 4m 00s" in shown and "Too Many Requests" in shown
+
+
 def test_a_turn_that_reported_no_tokens_has_none_on_its_line() -> None:
     view, console = _view()
     _start(view)

@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-Found by a first real run on someone's own project, on 2026-12-05.
+## 0.9.1 — 2026-12-05
+
+Found by a first real run on someone's own project on 2026-12-05, and by a reliability audit the day before.
+Two reviewers read all of it before the release; what they found is fixed and said in the entries below.
 
 ### Added
 
@@ -14,8 +17,10 @@ Found by a first real run on someone's own project, on 2026-12-05.
   30 s it says `no answer from <model> for 2m 10s`, as a warning after 3 minutes. The line that stays has
   the calls and tokens: `1 file changed, 4 tool calls, 93.1k tokens, 41s`. `--plain` prints the calls, what
   was said and the silence as lines, and `--json` and `trace.jsonl` have them as events. Claude Code, Codex
-  and OpenCode each send what their stream has; none reports cost before a turn ends. Tried live with
-  OpenCode on an Azure `gpt-5.4` deployment; not yet with Claude Code or Codex (`#182`).
+  and OpenCode each send what their stream has; none reports cost before a turn ends. A command line or a
+  notice is masked like what the agent says, so a key in a command it ran is not printed. A turn that did
+  not complete says why under its closing line. Tried live with OpenCode on an Azure `gpt-5.4` deployment;
+  not yet with Claude Code or Codex (`#182`).
 
 ### Fixed
 
@@ -42,7 +47,10 @@ Found by a first real run on someone's own project, on 2026-12-05.
   contract, and named in the run's last line, `run.json`, the pull request and the issue comments. When no
   check is left that tests the goal, `contexer run` ends before approval and before any coding turn,
   `contexer test` does not start the Tester and `contexer contract draft` saves nothing. With no app that
-  starts, the reason also says how to tell Contexer to start one (`#183`).
+  starts, the reason also says how to tell Contexer to start one. Only a bare page load can be hollow: a
+  check whose steps act on the page (a crash found by `contexer test`, a fix for an error on a form) is a
+  real check whatever it expects, and a second smoke check of the same load is dropped, not listed as
+  unchecked (`#183`).
 - **Nothing OpenCode asks a person can hold a run until its time limit.** A model searched from the root of
   the drive, OpenCode asked whether it may leave the project, nobody was there to answer, and the turn sat
   until Contexer's limit and said only "timed out": three times out of three on an Azure `gpt-5.4`
@@ -59,9 +67,47 @@ Found by a first real run on someone's own project, on 2026-12-05.
   server said what was wrong (a rate limit it is retrying, a refused key), that is in the reason. An agent
   inside a long command, and a model that has begun to answer, are not silent. Claude Code and Codex are
   not ended early: their streams cannot tell a model that is writing a long file from one that is gone.
-  Tried on fakes built from OpenCode 1.4.3's source, not on a live silent model (`#181`).
+  A pass on files such a turn had already changed says the work may be unfinished, as a time limit does.
+  A provider called at an address of its own (a local server, a gateway) is not passed to OpenCode as the
+  stock provider: that run is refused too. Tried live on OpenCode's free model with a 60 s limit: the turn
+  ended after 66 s with "OpenCode reported: Free usage exceeded" (`#181`).
 - A file changed by a patch (`apply_patch`, how the gpt-5 family edits in OpenCode) is named in the run's
   activity and counted, instead of a bare "Edit".
+- **Ctrl+C in the terminal no longer cuts short the git that puts your files back.** A terminal sends Ctrl+C
+  to every process it started, so the snapshot store's git died with the press even though Contexer's own
+  handler took it: in a restore of 3,000 files, 729 were put back and 2,271 were left as the attempt wrote
+  them. That git, and the hand-off's git in your checkout, are now started outside the terminal's Ctrl+C,
+  and a press that stops the program is acted on once the running git command has ended. A push stays on
+  the terminal, where ssh can still ask for a passphrase (`REL-21`).
+- **In a project that is a folder of a larger repository, what that repository ignores is no longer
+  snapshotted, sent to a model or committed.** The snapshot store read only the ignore files inside the
+  project folder, so a `.gitignore` at the top of the repository and its `.git/info/exclude` were never
+  seen: a build folder and a local secrets file were in the run's diff, went to the Reviewer and the
+  Diagnoser with it, and `--pr` then failed at `git add`, leaving the checkout on `contexer/<id>` with half
+  of the change staged. Each snapshot now asks your repository what it ignores; the hand-over leaves such
+  files out and names them, and goes back to the base branch when it fails before the commit (`SEC-12`).
+- **An address in the dev server's log is no longer taken for the app.** Contexer read every localhost
+  address the dev server printed as a place the app might be, so a line such as
+  `[proxy] /api -> http://localhost:8000`, or an API or database tool started beside the app, answered
+  first and every check ran against that program. The port the dev server was given is now tried alone for
+  30 seconds; after that an address from the log is used only when nothing listens on the given port, its
+  line does not give it to something else, and (on Windows and Linux) a process the dev server started is
+  the one listening there. A dev server that really moved to another port is still found, and the run says
+  which address it uses. A start command whose API takes the given port and answers "not found" there, with
+  the app on another port, is found at the app's address (`REL-22`).
+- **The time limits on `[app] reset` and on the dependency install are real limits.** Both ran through a
+  shell or npm's launcher, and the limit ended only that first process: on Windows the real command kept
+  the output open and Contexer then waited for it with no limit (a 3 s limit answered after 20 s), and on
+  Linux and macOS the command went on behind the run and changed the app's data under the next checks. The
+  limit now ends everything the command started, and a run stopped during a reset ends the reset too
+  (`REL-23`).
+- **Three small files that broke quietly are now read, or refused with a sentence.** A `credentials.toml`
+  saved by Windows PowerShell with a byte-order mark read as no keys, and the next `contexer setup` wrote
+  it again with only the new key; it is read now, and a file Contexer cannot read is never written over:
+  setup names the file and the problem and stops. A `run.lock` left by a killed run refused every run once
+  its process id belonged to another program; the lock now records when its process started. A
+  `turns.json` for `--agent scripted` written by PowerShell (a byte-order mark, or UTF-16) failed with a
+  codec error; it is read now, and its errors name the file (`DX-13`).
 
 ## 0.9.0 — 2026-12-04
 

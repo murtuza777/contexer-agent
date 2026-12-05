@@ -215,6 +215,8 @@ def run(
     except NoCodingModel as exc:  # before anything is drafted or spent: OpenCode is never left to a model nobody chose
         refuse(exc.why, exc.remedy)
     except ValueError as exc:
+        if chosen_agent == "scripted":  # the agent's name was right; its file of turns was not
+            refuse(str(exc), 'write the turns as a JSON list of file writes, for example [{"app.js": "..."}], and name the file with --model.')
         refuse(str(exc), "--agent takes claude-code, codex or opencode; `contexer doctor` shows which are installed.")
     agent_note = model_origin(agent, config.agent, agent_name, model)
     settings = RunSettings(
