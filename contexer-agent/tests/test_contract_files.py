@@ -263,3 +263,57 @@ def test_doctor_says_that_dot_contexer_is_a_file(project: Path) -> None:
     [finding] = [f for f in project_findings(project) if f.area == "Contracts"]
 
     assert finding.status == "fail" and "is a file" in finding.detail
+
+
+# -- a contract saved by a Windows tool (DX-15) --------------------------------------------------------------
+
+
+def test_a_contract_saved_with_a_byte_order_mark_is_read(project: Path) -> None:
+    """Windows PowerShell 5.1's ``>`` and ``Out-File -Encoding utf8`` put the mark first; the JSON after it is fine."""
+    path = _file(project)
+    path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+
+    [contract] = ContractStore(project).list()
+    assert contract.id == CONTRACT_ID and contract.status == "approved"  # and its approval still holds
+
+    listed = _invoke("contract", "list", "--dir", str(project))
+    assert listed.exit_code == 0, listed.output
+    assert "approvedtodo-basics7/7executable" in _said(listed.output)
+
+
+def _save_as_utf_16(path: Path) -> None:
+    path.write_bytes(b"\xff\xfe" + path.read_text(encoding="utf-8").encode("utf-16-le"))
+
+
+@pytest.mark.parametrize("command", [("replay", "--trace", "off"), ("contract", "list")], ids=lambda command: " ".join(command))
+def test_a_contract_saved_as_utf_16_is_a_sentence_that_says_to_save_it_as_utf_8(project: Path, command: tuple[str, ...]) -> None:
+    _save_as_utf_16(_file(project))
+
+    result = _invoke(*command, "--dir", str(project))
+
+    assert result.exit_code == 3, result.output
+    _a_sentence(result)
+    said = _said(result.output)
+    assert "todo-basics.json" in said and "UTF-16" in said and "SaveitasUTF-8" in said
+    assert "codec" not in said and "0xff" not in said  # not the decoder's words
+
+
+def test_doctor_says_to_save_a_utf_16_contract_as_utf_8(project: Path) -> None:
+    _save_as_utf_16(_file(project))
+
+    [finding] = [f for f in project_findings(project) if f.area == "Contracts"]
+
+    assert finding.status == "fail"
+    assert "todo-basics.json" in finding.detail and "Save it as UTF-8" in finding.detail
+
+
+def test_a_contract_in_another_encoding_is_refused_the_same_way(project: Path) -> None:
+    """Not UTF-16 either: a goal with an accented letter, saved in the Windows code page."""
+    path = _file(project)
+    path.write_bytes(path.read_text(encoding="utf-8").replace("Users can", "Usuários can").encode("cp1252"))
+
+    with pytest.raises(ContractError) as refused:
+        ContractStore(project).list()
+
+    assert "todo-basics.json" in str(refused.value) and "Save it as UTF-8" in str(refused.value)
+    assert "codec" not in str(refused.value)

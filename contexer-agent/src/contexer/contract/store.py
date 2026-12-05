@@ -127,10 +127,12 @@ class ContractStore:
     def _read(self, path: Path) -> Contract:
         data: Any = None
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(_text(path.read_bytes()))
             contract = Contract.model_validate(data)
         except OSError as exc:
             raise ContractError(f"Invalid contract file {path}: it could not be read ({exc.strerror or exc})") from exc
+        except UnicodeDecodeError as exc:
+            raise ContractError(f"Invalid contract file {path}: {_not_utf_8(exc.object)}") from exc
         except json.JSONDecodeError as exc:
             why = f"it is not valid JSON at line {exc.lineno}, column {exc.colno} ({_lower_first(exc.msg)})"
             raise ContractError(f"Invalid contract file {path}: {why}. A file that stops there was cut off") from exc
@@ -143,6 +145,27 @@ class ContractStore:
 
 def _write(contract: Contract, path: Path) -> None:
     path.write_text(json.dumps(contract.to_file_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _text(raw: bytes) -> str:
+    """A contract file's text. A byte-order mark before it is read past: Windows tools write one, and JSON has none.
+
+    UTF-16 with no mark decodes as UTF-8 (every other byte is a NUL) and would then be "not valid JSON at
+    line 1, column 1" for a file that looks right in an editor, so it is refused as what it is.
+    """
+    if _looks_utf_16(raw):
+        raise UnicodeDecodeError("utf-8", raw, 0, min(len(raw), 2), "this is UTF-16")
+    return raw.decode("utf-8-sig")
+
+
+def _looks_utf_16(raw: bytes) -> bool:
+    return raw[:2] in (b"\xff\xfe", b"\xfe\xff") or b"\x00" in raw[:64]
+
+
+def _not_utf_8(raw: bytes) -> str:
+    """Why a file in another encoding is refused, and the one thing to do. Nothing of the decoder's own text."""
+    what = "it is saved as UTF-16, which Windows PowerShell's `>` writes" if _looks_utf_16(raw) else "it is not saved as UTF-8"
+    return f"{what}, and a contract is read as UTF-8. Save it as UTF-8"
 
 
 # The lists of a contract file, as a person counts what is in them.
