@@ -403,7 +403,11 @@ always stopped on exit.
   starts an API and a front end together, and does not hold the announced
   address back); the words in front of the
   address do not give it to something else (`_NOT_THE_APP`: an arrow, proxy,
-  API, backend, studio, emulator and the like); and, on Windows and Linux, a
+  studio, emulator and the like; an address a server gives itself as an API,
+  a backend or GraphQL is set aside by `_AN_API` and tried only as the last
+  resort, when nothing listens on the given port and the log names no other
+  address, since a server that ignores `PORT` and says only "Backend running
+  on ..." is the app); and, on Windows and Linux, a
   process of the started tree is the one listening there
   (`appserver/listener.py`: `GetExtendedTcpTable` with the job object, or
   `/proc`; macOS is not asked). The status line says when such an address is
