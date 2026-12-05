@@ -106,18 +106,6 @@ class ProcessTree:
     def poll(self) -> int | None:
         return self.proc.poll()
 
-    def contains(self, pid: int) -> bool | None:
-        """Whether ``pid`` is a process this tree started; ``None`` where that cannot be asked."""
-        if sys.platform == "win32":
-            job = self._job
-            return job.contains(pid) if job is not None else None
-        try:
-            return os.getsid(pid) == self.proc.pid  # every tree is started as a session of its own
-        except ProcessLookupError:
-            return False
-        except OSError:
-            return None
-
     def kill(self, grace: float = 10.0) -> None:
         """Stop the whole tree; safe to call more than once, and from more than one thread."""
         with self._lock:
