@@ -99,7 +99,8 @@ def test_a_turns_file_that_cannot_be_used_gets_a_next_step_about_the_file(projec
     )
     assert result.exit_code == 2, result.output
     out = _assert_form(result.output, "Not started", 2)
-    assert "turns.json" in out and "JSON list" in out.split("Next:")[1]
+    # A long temp path is folded by the terminal, so the file's name is looked for with the folds taken out.
+    assert "turns.json" in out.replace(" ", "") and "JSON list" in out.split("Next:")[1]
     assert "--agent takes" not in out
 
 
