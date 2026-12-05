@@ -7,8 +7,8 @@ name = "contexer-agent"
 version = "0.9.0"
 description = "Proof that your coding agent is done: approved checks, proven in a real browser, before the change reaches review"
 readme = "PYPI.md"
-license = "MIT"
-license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.11"
 authors = [
     { name = "Contexer Contributors" },
@@ -18,12 +18,15 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Topic :: Software Development",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Testing",
     "Typing :: Typed",
 ]
 dependencies = [
@@ -51,6 +54,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://github.com/murtuza777/contexer-agent"
+Source = "https://github.com/murtuza777/contexer-agent"
 Documentation = "https://github.com/murtuza777/contexer-agent/blob/main/contexer-agent/docs/try-it.md"
 Changelog = "https://github.com/murtuza777/contexer-agent/blob/main/contexer-agent/CHANGELOG.md"
 Issues = "https://github.com/murtuza777/contexer-agent/issues"

@@ -3,7 +3,7 @@
 [![PyPI](https://img.shields.io/pypi/v/contexer-agent.svg)](https://pypi.org/project/contexer-agent/)
 [![CI](https://github.com/murtuza777/contexer-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/murtuza777/contexer-agent/actions/workflows/ci.yml)
 [![Acceptance gate](https://github.com/murtuza777/contexer-agent/actions/workflows/acceptance-gate.yml/badge.svg)](https://github.com/murtuza777/contexer-agent/actions/workflows/acceptance-gate.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
 **The engineer that owns "done" for your coding agent.**
@@ -227,6 +227,6 @@ Report a vulnerability privately: see [SECURITY.md](SECURITY.md).
 
 ## Licence
 
-MIT. Contexer adapts parts of
+[Apache License 2.0](LICENSE). See [NOTICE](NOTICE). Contexer adapts parts of
 [AgentForge](https://github.com/MohitGoyal09/AgentForge) (MIT); see
 [THIRD_PARTY_NOTICES](contexer-agent/THIRD_PARTY_NOTICES.md).
