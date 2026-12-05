@@ -21,17 +21,24 @@ from rich.markup import escape
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.cli import term
 from contexer.contract import Contract, ContractError, ContractStore
-from contexer.contract.models import INSTEAD_OF_A_RUN, UNCHECKED_HEADING, UNOBSERVABLE_HEADING, unobservable_parts
+from contexer.contract.models import (
+    INSTEAD_OF_A_RUN,
+    UNCHECKED_HEADING,
+    UNOBSERVABLE_HEADING,
+    cannot_observe,
+    unobservable_parts,
+)
 from contexer.evidence import RunDir, write_evidence
 from contexer.evidence.report import result_json
 from contexer.gate import GateDecision, RunResult
+from contexer.gate.decision import goal_not_proven
 from contexer.gate.session import VerificationSession
 from contexer.integrations.replay import probe as probe_access
 from contexer.llm.base import LLMProvider
 from contexer.verification.access import AccessReport
 from contexer.verification.runner import CheckRunner
 from contexer.verification.verifier import Verifier
-from contexer.workflow.criteria import GoalAnalyzer
+from contexer.workflow.criteria import NO_DRAFTING_MODEL, GoalAnalyzer
 
 contract_app = typer.Typer(help="Create, review and approve acceptance contracts.", no_args_is_help=True)
 
@@ -240,22 +247,30 @@ async def run_verification(
             term.fields(console, [("App", f"{escape(app.url)} [dim]({app.kind})[/]")])
             with console.status("[dim]Loading the app...[/dim]"):
                 await session.observe(app)
+            not_tested: str | None = None
             if goal:
                 analyzer = GoalAnalyzer(llm_provider=llm or compiler_llm(project))
                 with console.status("[dim]Compiling the goal into executable checks...[/dim]"):
                     drafted = await session.compile(goal, analyzer, store.unique_id(goal), app.repo_context)
-                path = store.save(drafted)
-                term.fields(console, [("Draft", escape(term.path(path)))])
+                not_tested = goal_not_tested(drafted, analyzer.last_error)
                 print_drafted_by(console, analyzer)
-                warn_if_weak_draft(console, drafted, analyzer.last_error)
-                contracts = [drafted, *contracts]
-            with console.status(f"[dim]Running {sum(len(c.criteria) for c in contracts)} checks in Chromium...[/dim]"):
-                result = await session.verify(
-                    app,
-                    contracts,
-                    require_approval=not goal,
-                    judged_policy=judged,  # type: ignore[arg-type]
-                )
+                if not drafted.nothing_tests_the_goal():  # such a draft is not written, as `contract draft` writes none
+                    path = store.save(drafted)
+                    term.fields(console, [("Draft", escape(term.path(path)))])
+                    warn_if_weak_draft(console, drafted, analyzer.last_error)
+                    contracts = [drafted, *contracts]
+            if not_tested and not contracts:
+                result = session.result(app, [], GateDecision(outcome="needs_action", reasons=[not_tested]), require_approval=False)
+            else:
+                with console.status(f"[dim]Running {sum(len(c.criteria) for c in contracts)} checks in Chromium...[/dim]"):
+                    result = await session.verify(
+                        app,
+                        contracts,
+                        require_approval=not goal,
+                        judged_policy=judged,  # type: ignore[arg-type]
+                    )
+                if not_tested:  # the page loading clean is not this goal proven: never a pass, in the text and in --json
+                    result.decision = goal_not_proven(result.decision, not_tested)
             if probe:
                 with console.status("[dim]Asking the app's API as a signed-out visitor...[/dim]"):
                     access = await probe_access(session, app, contracts)
@@ -363,6 +378,36 @@ def print_drafted_by(console: Console, analyzer: GoalAnalyzer) -> None:
         console.print(f"[dim]Drafted by {escape(served)}[/]")
 
 
+def _rate_limited(reason: str | None) -> bool:
+    return bool(reason) and ("rate limit" in str(reason).lower() or "429" in str(reason) or "free-models-per-day" in str(reason))
+
+
+def goal_not_tested(contract: Contract, why: str | None) -> str | None:
+    """Why a pass of ``contract``, just drafted from a goal, would say nothing about the goal. None when its checks test it.
+
+    Two rules meet here, and each ends with the next command. No model drafted the checks (``source`` is
+    ``rules``; ``why`` is the analyzer's ``last_error``): the one check that gates is that the page loads,
+    whatever the goal. Or a model did and nothing in the app shows what the goal asks
+    (``Contract.nothing_tests_the_goal``): what is left is the same page load.
+    """
+    if contract.nothing_tests_the_goal():
+        return cannot_observe(contract.unobservable_lines(), "No contract was saved.")
+    if contract.source != "rules":
+        return None
+    if why == NO_DRAFTING_MODEL:
+        because, then = f": {why}", "`contexer setup` to choose a model, then run this again"
+    elif _rate_limited(why):
+        because, then = f" ({str(why).rstrip('.')})", "run this again when the model's limit has reset"
+    elif why:
+        because, then = f" ({why.rstrip('.')})", "`contexer doctor` to see whether the model answers, then run this again"
+    else:
+        because, then = ": the model returned none that can be run", "run this again, or choose a stronger model with `contexer setup`"
+    return (
+        f"[{contract.id}] no model drafted checks for this goal{because}. What ran came from fixed rules and "
+        f"does not prove the goal. Next: {then}."
+    )
+
+
 def warn_if_weak_draft(console: Console, contract: Contract, reason: str | None = None) -> None:
     """Say loudly when a draft did not come from the model, and why, before anyone approves it."""
     if contract.source != "rules":
@@ -376,6 +421,16 @@ def warn_if_weak_draft(console: Console, contract: Contract, reason: str | None 
         hint = "The model is rate-limited. Retry in a minute"
     console.print()
     term.note(console, "warn", "[bold yellow]Weak draft[/]")
+    if reason == NO_DRAFTING_MODEL:  # there was no model to return anything, and a stronger one is not what is missing
+        console.print(
+            f"  No model is configured, so this draft was built from simple rules and only has {executable} "
+            "executable check(s): far too few to define done."
+        )
+        console.print(
+            "  Run `contexer setup` to choose a model (or set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY), "
+            "or edit the contract file and add checks before approving it."
+        )
+        return
     console.print(
         "  The model did not return usable checks, so this draft was built from simple rules and only "
         f"has {executable} executable check(s): far too few to define done."
@@ -461,7 +516,8 @@ def render_decision(console: Console, result: RunResult) -> None:
     if len(d.reasons) > 6:
         console.print(f"  [dim]… {len(d.reasons) - 6} more in the report[/]")
     rows: list[tuple[str, str]] = []
-    drafts = [o.contract.id for o in result.contracts if o.contract.status != "approved"]
+    # Checks from fixed rules are not offered for approval as they are: the reason above says what to do first.
+    drafts = [o.contract.id for o in result.contracts if o.contract.status != "approved" and o.contract.source != "rules"]
     if drafts and not result.require_approval:
         rows.append(("Approve", f"contexer contract approve {escape(drafts[0])}"))
     if result.run_dir:

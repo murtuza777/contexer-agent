@@ -474,7 +474,10 @@ step cap. They run on the model you chose.
 | Referee | Read a test that failed against the goal alone: does the goal require what it asserts? | It can only set a test aside |
 
 With no model configured, fixed rules take each of these decisions and a
-run still works: replaying approved contracts never needs a model.
+run of checks that are already written (`contexer run --contract ID`) still
+works: replaying approved contracts never needs a model. Drafting checks
+from a goal does need one, so `contexer run "<goal>"` with no model stops
+before anything starts and says to run `contexer setup`.
 
 ### 5.5 What the repair prompt holds
 

@@ -101,6 +101,10 @@ class NoModelError(LLMError):
     """No model is configured for the agents."""
 
 
+# How to get one: the same words wherever a command stops for want of a model (`contexer test`, `contexer run`).
+GET_A_MODEL = "`contexer setup` to bring your own key, or set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY"
+
+
 def build_model(project: Path, provider: str | None = None, model: str | None = None, *, effort: str | None = None) -> BaseChatModel:
     """The chat model the agents run on: ``--provider``/``--model``, else the project's and the user's choice.
 
@@ -124,10 +128,7 @@ def build_model(project: Path, provider: str | None = None, model: str | None = 
     if not provider:
         chosen = compiler_llm(project)
         if chosen is None:
-            raise NoModelError(
-                "No model is configured. Run `contexer setup` to bring your own key, or set "
-                "ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY."
-            )
+            raise NoModelError(f"No model is configured. Run {GET_A_MODEL}.")
         provider, model = chosen.name, model or chosen.model
     choice = resolve_model(provider, model, config)
     record = require_tools(choice.spec.id, choice.model, api_key=choice.api_key, base_url=choice.base_url)
@@ -482,7 +483,7 @@ class _Job:
         except (LLMError, ValueError) as exc:
             result.works, result.outcome, result.tester_error = carried_works, "could_not_test", str(exc)
             return
-        from contexer.llm.chat import describe_model
+        from contexer.llm.chat import describe_model, model_failed
 
         models = self.models
         steps = self.agent_steps.get("tester", DEFAULT_MAX_STEPS)
@@ -607,6 +608,8 @@ class _Job:
             self._write_fix_prompt(failures, diagnosis.brief, spec, [w.title for w in result.works])
         elif tested.status == "model_error":
             result.outcome = "could_not_test"  # nothing can be said about an app the tester could not finish testing
+            # "Connection error." alone does not say whether the app or the model was not there: name the model.
+            result.tester_error = model_failed(models.get("tester") or chat, tested.error).rstrip(".")
         elif not (result.works or result.explained or result.set_aside or result.unconfirmed):
             # Seen on a real app: the tester opened an address that was a guess, met "Page not found" and
             # submitted. "No confirmed bugs" was true and said nothing: not one behaviour had been checked.

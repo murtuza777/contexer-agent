@@ -185,7 +185,11 @@ there only because `langchain-anthropic` needs it.
   (approved, but the content changed since). A modified contract never runs
   as approved.
 - **Ids**: `slugify` keeps up to 6 words without stop words (`"contract"` if
-  none); `ContractStore.unique_id` appends `-2`, `-3`.
+  none); `ContractStore.unique_id` appends `-2`, `-3`. A draft Contexer made
+  from the same goal that nobody approved is replaced by the next draft (its
+  id is given again), so trying a goal several times leaves one draft. A
+  contract somebody approved, one written by hand (`source` is `user`) and
+  one for another goal are never replaced.
 - **Approver**: `--by`, else `git config user.name`, else `USER`/`USERNAME`,
   else `unknown`. The issue flow records the approving GitHub login.
 
@@ -465,7 +469,13 @@ and a drafted check that names data the project lacks is sent back once.
 - **Fallback**: with no usable reply, simple rules produce a draft
   (`source = "rules"`): a runtime check, keyword criteria and visible-text
   checks for quoted text. `--yes` never approves such a draft, and the CLI
-  shows it as a "Weak draft".
+  shows it as a "Weak draft". `contexer verify "GOAL"` does not end as a pass
+  on one: its result is needs action (exit 2) with the reason "no model
+  drafted checks for this goal" and the next command, in the text and in
+  `--json` (`cli/gate_cli.py: goal_not_tested`, `gate/decision.py:
+  goal_not_proven`). The same holds when a model drafted and nothing is left
+  that tests the goal (`Contract.nothing_tests_the_goal`); that draft is not
+  saved.
 - **Parsing** (`llm/structured.py`): strip `<think>` blocks, try the first
   fenced block, then the whole text, then every `{` with `raw_decode`,
   preferring objects with the expected key. Invalid checks are dropped.
@@ -2200,9 +2210,19 @@ lines: what happened and why, `Next:` with the next step, and `Exit code
 N.` With `--json` it goes to stderr.
 
 `contexer doctor` checks Python, Chromium (launching it), git, Node, saved
-settings, the drafting model, coding agents, OpenRouter's free requests, the
-GitHub token, how the project starts, its contracts and its sign-in secrets,
-and prints the fix under each problem.
+settings, the drafting model, whether its provider answers, coding agents,
+OpenRouter's free requests, the GitHub token, how the project starts, its
+contracts and its sign-in secrets, and prints the fix under each problem. The
+provider is asked once for its model list (`ask_provider`, the request
+`contexer models` makes, with an 8 second wait); the model's record is read
+from that answer, and a provider that cannot be reached or refuses the key is
+a warning. The `claude-code` provider has no address and is not asked.
+
+When a call to Contexer's own model fails, the reason names the model, its
+provider and its address and gives the next commands (`llm/chat.py:
+model_failed`): a run that could draft no check for that reason does not say
+the goal should be rewritten, and `contexer test` does not end on the
+provider's bare error.
 
 ## 16. Configuration reference
 

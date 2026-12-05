@@ -89,3 +89,63 @@ def test_unique_ids_and_slugs(tmp_path: Path) -> None:
     first = store.unique_id("Add a task")
     store.save(_contract(first))
     assert store.unique_id("Add a task") == f"{first}-2"
+
+
+# -- a draft nobody approved is replaced by the next draft of the same goal (DX-20) ------------------------
+
+HELLO = "The page says hello"
+
+
+def _drafted(store: ContractStore, goal: str = HELLO, source: str = "llm") -> Contract:
+    """What a command that drafts from a goal does: take an id for the goal, and save the draft under it."""
+    drafted = _contract(store.unique_id(goal)).model_copy(update={"goal": goal, "source": source})
+    store.save(drafted)
+    return drafted
+
+
+@pytest.mark.parametrize("source", ["llm", "rules"])
+def test_drafting_the_same_goal_again_replaces_the_draft_nobody_approved(tmp_path: Path, source: str) -> None:
+    """Seen on 0.9.0: four tries of one goal left `page-says-hello`, `-2`, `-3` and `-4`, and the gate asked for each."""
+    store = ContractStore(tmp_path)
+    first = _drafted(store, source=source)
+
+    assert store.unique_id(HELLO) == first.id == "page-says-hello"
+    assert store.unique_id("  the page   says HELLO ") == first.id  # the same goal, typed a little differently
+    assert [_drafted(store, source=source).id for _ in range(3)] == [first.id] * 3
+    assert [c.id for c in store.list()] == [first.id]
+
+
+def test_a_contract_somebody_approved_is_never_replaced(tmp_path: Path) -> None:
+    store = ContractStore(tmp_path)
+    first = _drafted(store)
+    store.approve(first.id, by="alice")
+    assert store.unique_id(HELLO) == "page-says-hello-2"
+
+    # Approved and edited since: a person stood behind it once, so it is theirs to look at, not to overwrite.
+    edited = store.load(first.id)
+    edited.goal = HELLO + " (and goodbye)"
+    store.save(edited)
+    assert store.load(first.id).status == "modified"
+    assert store.unique_id(HELLO) == "page-says-hello-2"
+
+    # The second draft of that goal is the one the third replaces.
+    second = _drafted(store)
+    assert second.id == "page-says-hello-2" and store.unique_id(HELLO) == "page-says-hello-2"
+    assert {c.id for c in store.list()} == {"page-says-hello", "page-says-hello-2"}
+
+
+def test_a_contract_written_by_hand_or_for_another_goal_is_never_replaced(tmp_path: Path) -> None:
+    store = ContractStore(tmp_path)
+    by_hand = _drafted(store, source="user")  # nothing drafted it: a person wrote the file
+    assert store.unique_id(HELLO) == f"{by_hand.id}-2"
+
+    other = ContractStore(tmp_path / "other")
+    other.save(_contract("page-says-hello").model_copy(update={"goal": "The page says hello to Ada", "source": "llm"}))
+    assert other.unique_id(HELLO) == "page-says-hello-2"  # the same id from another goal
+
+
+def test_a_contract_file_that_cannot_be_read_is_never_replaced(tmp_path: Path) -> None:
+    store = ContractStore(tmp_path)
+    first = _drafted(store)
+    store.path_for(first.id).write_text("{ not json", encoding="utf-8")
+    assert store.unique_id(HELLO) == f"{first.id}-2"

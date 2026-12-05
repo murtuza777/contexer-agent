@@ -74,11 +74,27 @@ class ContractStore:
         return path
 
     def unique_id(self, text: str) -> str:
+        """The id for a contract drafted from the goal ``text``: one no contract has, or the draft it replaces.
+
+        A draft Contexer made from the same goal that nobody approved is replaced by the next one: its id is
+        given again, and saving under it overwrites the file. Every try of a goal used to leave one more
+        (``page-says-hello``, ``-2``, ``-3``), and the gate then asked for each to be approved. Never given
+        again: a contract somebody approved (edited since or not), one written by hand (``source`` is
+        ``user``), one drafted from another goal, and a file that cannot be read.
+        """
         base = slugify(text)
         candidate, n = base, 2
-        while self.exists(candidate):
+        while self.exists(candidate) and not self._replaceable(candidate, text):
             candidate, n = f"{base}-{n}", n + 1
         return candidate
+
+    def _replaceable(self, contract_id: str, goal: str) -> bool:
+        try:
+            contract = self._read(self.path_for(contract_id))
+        except ContractError:
+            return False
+        same_goal = " ".join(contract.goal.split()).casefold() == " ".join(goal.split()).casefold()
+        return contract.status == "draft" and contract.source in ("llm", "rules") and same_goal
 
     def approve(self, ref: str, by: str | None = None) -> Contract:
         """Approve at the current content. ``by`` defaults to the git user; ``AUTOMATIC_APPROVAL`` when nobody read it."""
