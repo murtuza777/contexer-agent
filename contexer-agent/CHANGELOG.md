@@ -17,6 +17,17 @@ Found by a first real run on someone's own project, on 2026-12-05.
   and OpenCode each send what their stream has; none reports cost before a turn ends. Tried live with
   OpenCode on an Azure `gpt-5.4` deployment; not yet with Claude Code or Codex (`#182`).
 
+### Changed
+
+- **Contexer is licensed under the Apache License 2.0, not MIT.** Apache 2.0 adds an express patent grant
+  from every contributor and says how contributions are licensed. Releases up to 0.9.0 stay available under
+  MIT. A `NOTICE` file is added at the root and in the package, and the wheel carries it with `LICENSE` and
+  `THIRD_PARTY_NOTICES.md`. The AgentForge code Contexer adapts stays under its own MIT licence.
+- **The repository holds the tool and its docs only.** The landing page (`website/`), the launch kit and
+  video (`marketing/`), the vendored agent skills used to build the page (`.agents/`, `skills-lock.json`),
+  the October 2026 market research and launch brief (`docs/product/`, `docs/agentic/launch.md`) are
+  removed. They remain in the git history. The README cites its sources directly.
+
 ### Fixed
 
 - **With OpenCode and no coding model saved, a run builds on the model you chose for Contexer, and says so
