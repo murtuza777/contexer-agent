@@ -94,14 +94,11 @@ A `contexer run "GOAL" --pr`, end to end:
     src/contexer/            the code (below)
     tests/                   pytest suite
     bench/fixtures/          seeded-bug benchmark apps
-    docs/                    product plan, roadmap, landscape, this file, try-it guide
+    docs/                    this file, guides, decisions, roadmap
     pyproject.toml PYPI.md CHANGELOG.md LICENSE THIRD_PARTY_NOTICES.md .env.example
   action.yml                 the acceptance-gate GitHub Action (composite)
   issue/action.yml           the issue-agent GitHub Action (composite)
   .github/workflows/         ci.yml, acceptance-gate.yml, release.yml
-  website/                   the landing page (Next.js 16, Tailwind 4, static)
-  marketing/                 launch kit and the Remotion launch video
-  .agents/skills/            agent skills used to build this repository (ui-skills etc.)
 ```
 
 | Package | Responsibility |

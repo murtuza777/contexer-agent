@@ -96,5 +96,6 @@ Do not open a public issue. See [SECURITY.md](SECURITY.md).
 
 ## Licence
 
-By contributing you agree that your work is released under the
-[MIT licence](LICENSE).
+Contexer is released under the [Apache License 2.0](LICENSE). Unless you say
+otherwise, any contribution you submit for inclusion is licensed under the same
+terms, as section 5 of the licence sets out, with no additional terms or conditions.

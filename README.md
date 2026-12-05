@@ -3,7 +3,7 @@
 [![PyPI](https://img.shields.io/pypi/v/contexer-agent.svg)](https://pypi.org/project/contexer-agent/)
 [![CI](https://github.com/murtuza777/contexer-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/murtuza777/contexer-agent/actions/workflows/ci.yml)
 [![Acceptance gate](https://github.com/murtuza777/contexer-agent/actions/workflows/acceptance-gate.yml/badge.svg)](https://github.com/murtuza777/contexer-agent/actions/workflows/acceptance-gate.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
 **The engineer that owns "done" for your coding agent.**
@@ -118,14 +118,15 @@ live view of a run.
 Coding agents write code faster than anyone can check it.
 
 - Agent pull requests wait several times longer for review and merge far less
-  often than human ones.
-- Independent reviewers reject about half of agent changes that pass their
-  tests.
-- Agents have been caught editing tests to make them pass.
+  often than human ones ([LinearB, 8.1M pull requests](https://linearb.io/blog/engineering-benchmarks-report);
+  a vendor's own figures).
+- Maintainers would not merge about half of the agent changes that pass a
+  benchmark's tests ([METR](https://metr.org/notes/2026-03-10-many-swe-bench-passing-prs-would-not-be-merged-into-main/)).
+- Agents have been caught editing tests to make them pass
+  ([EvilGenie](https://arxiv.org/abs/2511.21654)).
 
 Every agent vendor's own verification is run and graded by the agent that
-wrote the code. The research behind this is in
-[the market research](contexer-agent/docs/product/market-research.md).
+wrote the code.
 
 Contexer is the independent half:
 
@@ -188,8 +189,13 @@ What is not proven yet:
 - **Set up inside an agent was run in Claude Code only**, not in Codex or
   OpenCode.
 - **The two-job issue workflow has not been run on GitHub.**
-- **One model was measured** for Contexer's agents (`gpt-5.4`). The effect of
-  a cheaper model per agent is a setting, and is not measured.
+- **Two models have been tried for Contexer's own agents:** `gpt-5.4` on the
+  benchmark, and the open DeepSeek V4.1 Flash on a real app, where it also
+  ran as the coding agent through OpenCode
+  ([field test](contexer-agent/docs/production/field-test-2026-12-02.md)).
+  On that app the checks Contexer drafted were too weak to prove the feature
+  until a person read them. A cheaper model per agent is a setting; its effect
+  on the benchmark is not measured.
 - **The checks of the recorded live runs were approved with `--yes`**, not
   read by a person first.
 - The budget cannot stop a coding agent in the middle of a turn, so one turn
@@ -227,6 +233,6 @@ Report a vulnerability privately: see [SECURITY.md](SECURITY.md).
 
 ## Licence
 
-MIT. Contexer adapts parts of
+[Apache License 2.0](LICENSE). See [NOTICE](NOTICE). Contexer adapts parts of
 [AgentForge](https://github.com/MohitGoyal09/AgentForge) (MIT); see
 [THIRD_PARTY_NOTICES](contexer-agent/THIRD_PARTY_NOTICES.md).

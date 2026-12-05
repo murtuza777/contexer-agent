@@ -65,4 +65,4 @@ into a proven pull request after you approve its checks in one comment.
 - Architecture: https://github.com/murtuza777/contexer-agent/blob/main/contexer-agent/docs/architecture.md
 - Changelog: https://github.com/murtuza777/contexer-agent/blob/main/contexer-agent/CHANGELOG.md
 
-MIT licensed.
+Apache License 2.0.
