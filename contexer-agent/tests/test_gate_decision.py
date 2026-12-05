@@ -56,6 +56,17 @@ def test_judged_results_are_advisory_by_default() -> None:
     assert decide([outcome], judged_policy="block").outcome == "fail"
 
 
+def test_under_block_a_criterion_that_nothing_decided_does_not_pass() -> None:
+    """With no model a criterion with no check is matched against keywords. That decides nothing, so `block` blocks it."""
+    outcome = _outcome([_result("a", True), _result("b", True, method="heuristic")])
+    assert decide([outcome]).outcome == "pass" and decide([outcome]).advisory == 1  # advice, as before
+
+    blocked = decide([outcome], judged_policy="block")
+    assert blocked.outcome == "needs_action" and blocked.exit_code == 2
+    assert (blocked.verified, blocked.unverified, blocked.advisory) == (1, 1, 0)
+    assert blocked.reasons[0].startswith("[c/b] has no check")
+
+
 def test_contract_with_only_judged_criteria_proves_nothing() -> None:
     decision = decide([_outcome([_result("a", True, method="judgment")])])
     assert decision.outcome == "needs_action"

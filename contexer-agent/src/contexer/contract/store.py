@@ -8,6 +8,7 @@ store writes a ``.gitignore`` that keeps it that way.
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import subprocess
@@ -16,6 +17,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from contexer.contract.keys import UnknownKey, unknown_keys
 from contexer.contract.models import Contract, slugify
 
 CONTEXER_DIR = ".contexer"
@@ -41,6 +43,10 @@ class ContractError(Exception):
 
 class _NoSuchContract(ContractError):
     next_step = "`contexer contract list` shows the contracts of this project."
+
+
+class _NothingToApprove(ContractError):
+    next_step = 'write what must be true under "criteria", each with a "check", then approve it; `contexer contract show ID` prints what it holds.'
 
 
 class _NotAFolder(ContractError):
@@ -120,7 +126,11 @@ class ContractStore:
         # Written to the file it was read from. It used to be written to the file its "id" names, so approving
         # a copy that still carried the id of its original replaced the original's approved checks.
         path = self._file_of(ref)
-        contract = self._read(path).approved_by(by or current_user(self.project_dir))
+        contract = self._read(path)
+        if not contract.criteria:
+            # An approval of nothing: every replay of it ended "ERROR: 0 verified" with no word about why.
+            raise _NothingToApprove(f"Contract '{contract.id}' has no criteria, so there is nothing to approve in {path}")
+        contract = contract.approved_by(by or current_user(self.project_dir))
         _write(contract, path)
         return contract
 
@@ -128,6 +138,9 @@ class ContractStore:
         data: Any = None
         try:
             data = json.loads(_text(path.read_bytes()))
+            unknown = unknown_keys(data)
+            if unknown:  # said first: a misspelt key is also why the key it was meant to be is "missing"
+                raise ContractError(f"Invalid contract file {path}: {_not_keys(unknown, data)}")
             contract = Contract.model_validate(data)
         except OSError as exc:
             raise ContractError(f"Invalid contract file {path}: it could not be read ({exc.strerror or exc})") from exc
@@ -185,6 +198,22 @@ def _problems(exc: ValidationError, data: Any) -> str:
         quotable = isinstance(given, (str, int, float, bool)) and len(str(given)) <= 60
         said.append(f"{_where(error['loc'], data)}: {why}" + (f" (it is {given!r})" if quotable else ""))
     more = len(exc.errors()) - len(said)
+    return "; ".join(said) + (f"; and {more} more" if more > 0 else "")
+
+
+def _not_keys(unknown: list[UnknownKey], data: Any) -> str:
+    """Each key of a contract file that nothing reads, where it is, and the key it was probably meant to be.
+
+    ``criterion 6 (delete-task): "chek" is not a key of a criterion (did you mean "check"?)``. With no key
+    near it, the keys that can be there.
+    """
+    said: list[str] = []
+    for item in unknown[:5]:
+        where = f"{_where(item.loc, data)}: " if item.loc else ""
+        near = difflib.get_close_matches(item.key, item.known, n=1, cutoff=0.7)
+        hint = f' (did you mean "{near[0]}"?)' if near else f"; its keys are {', '.join(item.known)}"
+        said.append(f'{where}"{item.key}" is not a key of {item.part}{hint}')
+    more = len(unknown) - len(said)
     return "; ".join(said) + (f"; and {more} more" if more > 0 else "")
 
 

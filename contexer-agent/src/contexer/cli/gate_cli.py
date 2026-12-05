@@ -40,6 +40,27 @@ _METHODS = {"assertion": "[dim]proven[/]", "judgment": "[yellow]LLM-judged[/]", 
 
 DirOption = typer.Option(Path("."), "--dir", "-d", help="Project directory.", file_okay=False)
 UrlOption = typer.Option(None, "--url", "-u", help="Use an app you already run instead of starting one.")
+JudgedOption = typer.Option(
+    None,
+    "--judged",
+    help="Criteria with no check: advisory, or block (they then stop the gate). Default: \\[gate] judged in contexer.toml, else advisory.",
+)
+
+
+def judged_policy(project_dir: Path, flag: str | None) -> str:
+    """What a criterion with no check does to the gate: ``--judged``, else ``[gate] judged`` in contexer.toml, else advisory.
+
+    ``verify`` and ``replay`` took the flag only, so the setting the README shows under ``[gate]`` reached
+    ``run`` and never the gate. A contexer.toml that cannot be read is said by the command when it opens the app.
+    """
+    if flag:
+        return flag
+    from contexer.config.project import ProjectConfigError, load_project_config
+
+    try:
+        return load_project_config(project_dir).gate.judged
+    except ProjectConfigError:
+        return "advisory"
 
 
 def register(app: typer.Typer) -> None:
@@ -84,7 +105,7 @@ def verify(
     all_contracts: bool = typer.Option(False, "--all", "-a", help="Verify every contract in the project."),
     project_dir: Path = DirOption,
     url: str | None = UrlOption,
-    judged: str = typer.Option("advisory", "--judged", help="LLM-judged criteria: advisory or block."),
+    judged: str | None = JudgedOption,
     trace: str = typer.Option("off", "--trace", help="Playwright traces: off, on-failure or on."),
     json_output: bool = typer.Option(False, "--json", help="Print result.json to stdout."),
     open_report: bool = typer.Option(False, "--open", help="Open the HTML report when done."),
@@ -96,10 +117,11 @@ def verify(
     """Prove the running app against contracts; exit 0 pass, 1 fail, 2 needs action, 3 error."""
     if not goal and not contract and not all_contracts:
         raise typer.BadParameter("give a GOAL, --contract ID, or --all")
-    if judged not in ("advisory", "block"):
+    if judged not in (None, "advisory", "block"):
         raise typer.BadParameter("--judged must be 'advisory' or 'block'")
     if trace not in ("off", "on", "on-failure"):
         raise typer.BadParameter("--trace must be 'off', 'on' or 'on-failure'")
+    judged = judged_policy(project_dir, judged)
     console = Console(stderr=json_output)
     result = asyncio.run(
         run_verification(
@@ -121,7 +143,7 @@ def verify(
 def replay(
     project_dir: Path = DirOption,
     url: str | None = UrlOption,
-    judged: str = typer.Option("advisory", "--judged", help="LLM-judged criteria: advisory or block."),
+    judged: str | None = JudgedOption,
     trace: str = typer.Option("on-failure", "--trace", help="Playwright traces: off, on-failure or on."),
     json_output: bool = typer.Option(False, "--json", help="Print result.json to stdout."),
     open_report: bool = typer.Option(False, "--open", help="Open the HTML report when done."),

@@ -220,7 +220,7 @@ provider = "anthropic"                   # any id from `contexer models --provid
 model = "claude-opus-5-5"
 
 [gate]
-judged = "advisory"                      # or "block"
+judged = "advisory"                      # or "block": a criterion with no check then stops the gate instead of being advice
 
 [agent]
 name = "claude-code"                     # or "codex", "opencode"

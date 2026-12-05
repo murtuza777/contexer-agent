@@ -317,3 +317,183 @@ def test_a_contract_in_another_encoding_is_refused_the_same_way(project: Path) -
 
     assert "todo-basics.json" in str(refused.value) and "Save it as UTF-8" in str(refused.value)
     assert "codec" not in str(refused.value)
+
+
+# -- a key that is not a key, and a contract that checks nothing (REL-28) -----------------------------------
+
+
+def _by_hand(project: Path, change) -> Path:
+    """The contract as a person writing it by hand would have it: no approval yet, and ``change`` made to it."""
+    path = _file(project)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["approval"]
+    change(data)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def _criterias(data: dict) -> None:
+    data["criterias"] = data.pop("criteria")
+
+
+def _chek(data: dict) -> None:
+    data["criteria"][5]["chek"] = data["criteria"][5].pop("check")
+
+
+def _maxx(data: dict) -> None:
+    data["criteria"][0]["check"]["expect"][1] = {"kind": "count", "target": {"role": "listitem"}, "min": 1, "maxx": 1}
+
+
+@pytest.mark.parametrize(
+    ("change", "where", "key", "meant"),
+    [
+        (_criterias, "", "criterias", "criteria"),
+        (_chek, "criterion6(delete-removes-right-task):", "chek", "check"),
+        (_maxx, "criterion1(add-shows-task),expectation2:", "maxx", "max"),
+    ],
+    ids=["criterias", "chek", "maxx"],
+)
+def test_a_misspelt_key_in_a_contract_file_is_refused_by_name(project: Path, change, where: str, key: str, meant: str) -> None:
+    path = _by_hand(project, change)
+    written = path.read_bytes()
+
+    with pytest.raises(ContractError) as refused:
+        ContractStore(project).load(CONTRACT_ID)
+    said = _said(str(refused.value))
+    assert "todo-basics.json" in said and f'{where}"{key}"isnotakey' in said and f'(didyoumean"{meant}"?)' in said
+
+    approved = _invoke("contract", "approve", CONTRACT_ID, "--dir", str(project))
+    assert approved.exit_code == 3, approved.output
+    _a_sentence(approved)
+    assert f'"{key}"' in _said(approved.output) and "Approved" not in approved.output
+    assert path.read_bytes() == written  # nothing was approved, and nothing was written
+
+
+def test_a_key_with_no_near_name_is_refused_with_the_keys_that_can_be_there(project: Path) -> None:
+    path = _by_hand(project, lambda data: data["criteria"][0].update(priority="high"))
+
+    with pytest.raises(ContractError) as refused:
+        ContractStore(project).load(str(path))
+
+    said = str(refused.value)
+    assert 'criterion 1 (add-shows-task): "priority" is not a key of a criterion' in said
+    assert "check, description, id, verification_method" in said
+
+
+def test_every_contract_file_this_repository_ships_is_still_read() -> None:
+    """The strictness is for misspellings. No file Contexer wrote, in any version's format here, has a key of its own."""
+    from contexer.demo import DEMO_ROOT
+
+    fixtures = sorted(FIXTURE.parent.glob("*/app"))
+    assert len(fixtures) >= 7
+    for app_dir in fixtures:
+        assert ContractStore(app_dir).list(), app_dir
+    assert ContractStore(FIXTURE / "app").load(str(DEMO_ROOT / "contract.json")).criteria
+
+
+def test_what_the_store_writes_it_reads_again_with_every_part_a_contract_can_have(tmp_path: Path) -> None:
+    from contexer.contract import Contract
+    from contexer.contract.models import Unchecked, Unobservable
+    from contexer.verification.checks import Check
+    from contexer.verification.models import AcceptanceCriterion
+
+    check = Check.model_validate(
+        {
+            "steps": [{"action": "fill", "target": {"placeholder": "Task"}, "value": "Milk"}],
+            "expect": [{"kind": "css", "target": {"css": "body"}, "property": "color", "changed": True}],
+            "login": False,
+            "data": "no-reports",
+        }
+    )
+    contract = Contract(
+        id="everything",
+        goal='The page says "Nothing in your reports stands out."',
+        summary="s",
+        origin="GitHub issue #7",
+        criteria=[AcceptanceCriterion(id="a", description="d", check=check), AcceptanceCriterion(id="b", description="judged")],
+        unchecked=[Unchecked(sentence="Nothing in your reports stands out.", reason="no such page")],
+        unobservable=[Unobservable(description="Credentials are rotated")],
+    ).approved_by("alice")
+    store = ContractStore(tmp_path)
+    store.save(contract)
+
+    assert store.load("everything") == contract
+
+
+def test_a_step_or_a_target_may_use_the_names_checks_have_always_taken(project: Path) -> None:
+    """``selector`` for ``css`` and ``testid`` for ``test_id`` are read wherever a target is: a hand-written file may use them."""
+
+    def change(data: dict) -> None:
+        data["criteria"][0]["check"]["expect"][0]["target"] = {"selector": "li"}
+        data["criteria"][0]["check"]["steps"][0]["target"] = {"testid": "new-task"}
+
+    _by_hand(project, change)
+
+    contract = ContractStore(project).load(CONTRACT_ID)
+    first = contract.criteria[0].check
+    assert first is not None and first.expect[0].target is not None and first.expect[0].target.css == "li"
+
+
+def test_what_a_model_drafts_may_carry_more_than_a_file_may() -> None:
+    """Only a file is read strictly. A draft with a note of the model's own is taken as before, without the note."""
+    from contexer.contract import Contract
+    from contexer.verification.checks import Check
+
+    check = Check.model_validate({"expect": [{"kind": "no_errors", "confidence": 0.9}], "rationale": "the page must load"})
+    assert check.expect[0].kind == "no_errors"
+    drafted = Contract.model_validate({"id": "d", "goal": "g", "notes": "the model's own", "criteria": [{"id": "a", "description": "x", "why": "y"}]})
+    assert drafted.criteria[0].id == "a"
+
+
+def test_a_contract_with_no_criteria_is_not_approved(project: Path) -> None:
+    path = _by_hand(project, lambda data: data.update(criteria=[]))
+    written = path.read_bytes()
+
+    with pytest.raises(ContractError, match="no criteria"):
+        ContractStore(project).approve(CONTRACT_ID, by="alice")
+
+    result = _invoke("contract", "approve", CONTRACT_ID, "--dir", str(project))
+    assert result.exit_code == 3, result.output
+    _a_sentence(result)
+    assert "nocriteria" in _said(result.output) and "Approved" not in result.output
+    assert path.read_bytes() == written
+
+
+def test_judged_comes_from_the_flag_then_from_contexer_toml_then_is_advisory(project: Path) -> None:
+    from contexer.cli.gate_cli import judged_policy
+
+    assert judged_policy(project, None) == "advisory"
+    (project / "contexer.toml").write_text('[gate]\njudged = "block"\n', encoding="utf-8")
+    assert judged_policy(project, None) == "block"  # `verify` and `replay` never read it
+    assert judged_policy(project, "advisory") == "advisory"  # the flag wins
+    (project / "contexer.toml").write_text("[gate\n", encoding="utf-8")
+    assert judged_policy(project, None) == "advisory"  # a file that cannot be read is reported by the command itself
+
+
+def _one_criterion_with_no_check(project: Path) -> None:
+    """The approved contract with the check of one criterion taken out, approved again: what ``"chek"`` used to leave."""
+    store = ContractStore(project)
+    contract = store.load(CONTRACT_ID)
+    contract.criteria[5].check = None
+    store.save(contract.model_copy(update={"approval": None}))
+    store.approve(CONTRACT_ID, by="alice")
+
+
+def test_under_block_a_replay_does_not_pass_a_criterion_that_has_no_check_from_the_file_and_from_the_flag(project: Path) -> None:
+    _one_criterion_with_no_check(project)
+
+    advisory = _invoke("replay", "--dir", str(project), "--trace", "off")
+    assert advisory.exit_code == 0, advisory.output  # as before: advice
+
+    flagged = _invoke("replay", "--dir", str(project), "--trace", "off", "--judged", "block")
+    assert flagged.exit_code == 2, flagged.output
+    assert "delete-removes-right-task" in _said(flagged.output) and "hasnocheck" in _said(flagged.output)
+    assert "PASS" not in flagged.output
+
+    (project / "contexer.toml").write_text('[gate]\njudged = "block"\n', encoding="utf-8")
+    from_the_file = _invoke("replay", "--dir", str(project), "--trace", "off")
+    assert from_the_file.exit_code == 2, from_the_file.output
+    assert "hasnocheck" in _said(from_the_file.output)
+
+    overridden = _invoke("replay", "--dir", str(project), "--trace", "off", "--judged", "advisory")
+    assert overridden.exit_code == 0, overridden.output
