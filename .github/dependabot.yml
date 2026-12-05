@@ -10,13 +10,8 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
-  # The website and the two JavaScript benchmark fixtures. Without these entries a security
-  # advisory for Next.js or Vite reached nobody: the website sat on a vulnerable Next.js.
-  - package-ecosystem: npm
-    directory: /website
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
+  # The two JavaScript benchmark fixtures. Without these entries a security advisory for
+  # Next.js or Vite reaches nobody.
   - package-ecosystem: npm
     directory: /contexer-agent/bench/fixtures/guestbook-next/app
     schedule:

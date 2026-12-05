@@ -118,14 +118,15 @@ live view of a run.
 Coding agents write code faster than anyone can check it.
 
 - Agent pull requests wait several times longer for review and merge far less
-  often than human ones.
-- Independent reviewers reject about half of agent changes that pass their
-  tests.
-- Agents have been caught editing tests to make them pass.
+  often than human ones ([LinearB, 8.1M pull requests](https://linearb.io/blog/engineering-benchmarks-report);
+  a vendor's own figures).
+- Maintainers would not merge about half of the agent changes that pass a
+  benchmark's tests ([METR](https://metr.org/notes/2026-03-10-many-swe-bench-passing-prs-would-not-be-merged-into-main/)).
+- Agents have been caught editing tests to make them pass
+  ([EvilGenie](https://arxiv.org/abs/2511.21654)).
 
 Every agent vendor's own verification is run and graded by the agent that
-wrote the code. The research behind this is in
-[the market research](contexer-agent/docs/product/market-research.md).
+wrote the code.
 
 Contexer is the independent half:
 

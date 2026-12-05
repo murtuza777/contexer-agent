@@ -51,7 +51,6 @@ eggs/
 lib/
 # lib/ is the Python packaging leftover; in the JavaScript projects below it is source code.
 !contexer-agent/bench/fixtures/**/lib/
-!website/src/lib/
 lib64/
 parts/
 sdist/

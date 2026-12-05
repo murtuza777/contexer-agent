@@ -264,5 +264,3 @@ Where things live:
 | `src/contexer/verification/` | The check language and the Playwright runner |
 | `src/contexer/github/` | Pull-request hand-off and the issue flow |
 | `bench/fixtures/` | The seeded-bug benchmark apps |
-| `../website/` | The landing page (`npm run dev`) |
-| `../marketing/launch-video/` | The launch video (`npm run studio`) |
