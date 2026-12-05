@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.2 — 2026-12-06
+
 From two audits of 2026-12-04: a newcomer's first hour, and mistakes in a project's own files.
 
 ### Added
@@ -55,6 +57,18 @@ From two audits of 2026-12-04: a newcomer's first hour, and mistakes in a projec
   now stops first with what `contexer test` says. A second draft of one goal is still numbered (`-2`), never
   written over the first, because nothing in a file says whether a person has edited it; remove one you do
   not want with `contexer contract remove` (`DX-20`).
+- **An address in the dev server's log is no longer taken for the app.** Contexer read every localhost
+  address the dev server printed as a place the app might be, so a line such as
+  `[proxy] /api -> http://localhost:8000`, or an API or database tool started beside the app, answered
+  first and every check ran against that program. The port the dev server was given is now tried alone for
+  30 seconds; after that an address from the log is used only when the app is not building on the given
+  port, its line does not give it to something else, and (on Windows and Linux) a process the dev server
+  started is the one listening there. A start command whose API takes the given port and answers "not
+  found" there is found at the address its front end prints; a server that ignores its port and calls
+  itself an API or a backend is still found, as the last resort; and the run says which address it uses.
+  On Linux and macOS a time limit also ends a process that handles SIGTERM after its shell has exited
+  (`REL-22`, `REL-23`).
+
 
 ## 0.9.1 — 2026-12-05
 

@@ -196,6 +196,30 @@ def test_the_limit_on_the_install_ends_the_install_and_what_it_started(tmp_path:
     assert not (tmp_path / "finished.txt").exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups and SIGTERM are POSIX; Windows ends the job object")
+def test_the_limit_ends_a_process_that_ignores_the_first_signal(tmp_path: Path) -> None:
+    """At the limit the group gets SIGTERM. The shell ends at once, so the wait for it was over and SIGKILL was
+    never sent: a process the shell started that handles SIGTERM went on, holding the output open."""
+    from contexer.procutil import run_tree
+
+    (tmp_path / "stubborn.py").write_text(
+        "import os, signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "open('stubborn.pid', 'w').write(str(os.getpid()))\ntime.sleep(60)\n",
+        encoding="utf-8",
+    )
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_tree(["/bin/sh", "-c", f'"{sys.executable}" stubborn.py & wait'], tmp_path, timeout=4)
+    took = time.monotonic() - started
+
+    assert took < 20, f"the limit was 4s and the answer came after {took:.1f}s"
+    pid = int((tmp_path / "stubborn.pid").read_text())
+    deadline = time.monotonic() + 5
+    while _pid_alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not _pid_alive(pid), "a process that ignores SIGTERM outlived the limit"
+
+
 def test_a_configured_start_command_with_a_quoted_path_starts(tmp_path: Path) -> None:
     # cmd.exe used to get the quotes escaped as \" and answered "is not recognized".
     (tmp_path / "index.html").write_text("<h1>served</h1>", encoding="utf-8")

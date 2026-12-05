@@ -2,7 +2,7 @@
 
 This is the technical reference for how Contexer works, module by module: what
 each part does, the data it reads and writes, the decisions it makes, and the
-constants that govern them. It describes version 0.9.1 as it is in the code.
+constants that govern them. It describes version 0.9.2 as it is in the code.
 The build history is
 in [the technical plan for 0.1 to 0.4](archive/technical-plan-0.1-to-0.4.md), and day-to-day use in [try-it.md](try-it.md).
 
@@ -379,8 +379,27 @@ always stopped on exit.
 - Output goes to `server.log` and a 400-line ring buffer (ANSI stripped).
 - Ready when the port answers 200–399 or 400–403 (Playwright `webServer`
   semantics), polled every 0.5 s up to `ready_timeout` (120 s), on both
-  `127.0.0.1` and `localhost`, also trying any port the log announces. An
-  early exit raises with the log tail.
+  `127.0.0.1` and `localhost`. An early exit raises with the log tail.
+- A server that moved to another port is found through an address its log
+  names, and such an address is not proof that it is the app's (a proxy
+  target, an API or a database tool started beside the app). It is tried only
+  when all of this holds: the given port was tried alone for 30 s
+  (`_OWN_PORT_ALONE`, or half of `ready_timeout` when that is less); the app
+  is not building on the given port (it took the connection and has not
+  answered, or answers 5xx: it is waited for; a 404 or another 4xx outside
+  the ready set is an answer with no page, as from the API of a command that
+  starts an API and a front end together, and does not hold the announced
+  address back); the words in front of the
+  address do not give it to something else (`_NOT_THE_APP`: an arrow, proxy,
+  studio, emulator and the like; an address a server gives itself as an API,
+  a backend or GraphQL is set aside by `_AN_API` and tried only as the last
+  resort, when nothing listens on the given port and the log names no other
+  address, since a server that ignores `PORT` and says only "Backend running
+  on ..." is the app); and, on Windows and Linux, a
+  process of the started tree is the one listening there
+  (`appserver/listener.py`: `GetExtendedTcpTable` with the job object, or
+  `/proc`; macOS is not asked). The status line says when such an address is
+  used.
 - The run loop restarts with a reinstall when an attempt (or a revert)
   changes `package.json` or a lockfile (`_DEPENDENCY_FILES`).
 
@@ -415,7 +434,10 @@ and a drafted check that names data the project lacks is sent back once.
   launcher such as `opencode.cmd` from spawning children before it is in the
   job. Without a job, `taskkill /T /F` is the fallback.
 - **POSIX**: a new session; the whole process group gets `SIGTERM`, then
-  `SIGKILL` after the grace period.
+  `SIGKILL` after the grace period. The grace is the group's, not the top
+  process's: a shell or npm ends at the first signal, and what it started
+  gets the rest of the grace and then `SIGKILL` (`_end_group`, which returns
+  as soon as the group is empty).
 - `ProcessTree.kill` is lock-protected, so Ctrl+C and a worker thread can both
   call it.
 - `popen_args`: a `cmd.exe /d /s /c X` command is passed as one string so

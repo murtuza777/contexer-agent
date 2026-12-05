@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "contexer-agent"
-version = "0.9.1"
+version = "0.9.2"
 description = "Proof that your coding agent is done: approved checks, proven in a real browser, before the change reaches review"
 readme = "PYPI.md"
 license = "Apache-2.0"

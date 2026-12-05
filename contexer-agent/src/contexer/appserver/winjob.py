@@ -18,6 +18,7 @@ from ctypes import wintypes
 
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 
 class _IoCounters(ctypes.Structure):
@@ -73,6 +74,10 @@ class KillOnCloseJob:
         kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
         kernel32.CloseHandle.restype = wintypes.BOOL
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.IsProcessInJob.restype = wintypes.BOOL
+        kernel32.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
         self._kernel32 = kernel32
 
         handle = kernel32.CreateJobObjectW(None, None)
@@ -94,6 +99,22 @@ class KillOnCloseJob:
             raise OSError("job is closed")
         if not self._kernel32.AssignProcessToJobObject(self._handle, process_handle):
             raise ctypes.WinError(ctypes.get_last_error())
+
+    def contains(self, pid: int) -> bool | None:
+        """Whether the process ``pid`` runs in this job; ``None`` when the job is closed or cannot be asked."""
+        handle = self._handle
+        if handle is None:
+            return None
+        process = self._kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not process:
+            return False  # it ended, or it is a process this user may not ask about: not one started here
+        try:
+            member = wintypes.BOOL()
+            if not self._kernel32.IsProcessInJob(process, handle, ctypes.byref(member)):
+                return None
+            return bool(member.value)
+        finally:
+            self._kernel32.CloseHandle(process)
 
     def terminate(self) -> None:
         if self._handle is not None:

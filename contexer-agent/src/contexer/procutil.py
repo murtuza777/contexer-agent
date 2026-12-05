@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -106,6 +107,18 @@ class ProcessTree:
     def poll(self) -> int | None:
         return self.proc.poll()
 
+    def contains(self, pid: int) -> bool | None:
+        """Whether ``pid`` is a process this tree started; ``None`` where that cannot be asked."""
+        if sys.platform == "win32":
+            job = self._job
+            return job.contains(pid) if job is not None else None
+        try:
+            return os.getsid(pid) == self.proc.pid  # every tree is started as a session of its own
+        except ProcessLookupError:
+            return False
+        except OSError:
+            return None
+
     def kill(self, grace: float = 10.0) -> None:
         """Stop the whole tree; safe to call more than once, and from more than one thread."""
         with self._lock:
@@ -125,6 +138,7 @@ class ProcessTree:
                     )
             else:
                 _signal_group(proc.pid, signal.SIGTERM)
+            over = time.monotonic() + grace
             try:
                 proc.wait(timeout=grace)
             except subprocess.TimeoutExpired:
@@ -132,6 +146,9 @@ class ProcessTree:
                     _signal_group(proc.pid, signal.SIGKILL)
                 proc.kill()
                 proc.wait(timeout=5)
+            else:
+                # A shell or npm ends at the first signal; what it started may handle that signal and go on.
+                _end_group(proc.pid, over)
         if self._job is not None:
             self._job.close()
             self._job = None
@@ -277,6 +294,25 @@ def _assign_to_job(proc: subprocess.Popen[bytes]) -> KillOnCloseJob | None:
         return job
     except OSError:
         return None  # ProcessTree.kill falls back to taskkill /T
+
+
+def _end_group(pid: int, over: float) -> None:
+    """Give what is left of the process group until ``over`` (the end of the grace) to end, then SIGKILL it.
+
+    Returns as soon as the group is empty, so stopping a tree that ends by itself takes no longer than
+    before. Without this the grace ended when the top process did, and the rest was never killed.
+    """
+    if sys.platform == "win32":  # the job object ends every process of the tree at once
+        return
+    while time.monotonic() < over:
+        try:
+            os.killpg(pid, 0)  # signal 0 only asks whether the group still has a process
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            pass
+        time.sleep(0.05)
+    _signal_group(pid, signal.SIGKILL)
 
 
 def _signal_group(pid: int, sig: int) -> None:
