@@ -446,7 +446,10 @@ and a drafted check that names data the project lacks is sent back once.
   launcher such as `opencode.cmd` from spawning children before it is in the
   job. Without a job, `taskkill /T /F` is the fallback.
 - **POSIX**: a new session; the whole process group gets `SIGTERM`, then
-  `SIGKILL` after the grace period.
+  `SIGKILL` after the grace period. The grace is the group's, not the top
+  process's: a shell or npm ends at the first signal, and what it started
+  gets the rest of the grace and then `SIGKILL` (`_end_group`, which returns
+  as soon as the group is empty).
 - `ProcessTree.kill` is lock-protected, so Ctrl+C and a worker thread can both
   call it.
 - `popen_args`: a `cmd.exe /d /s /c X` command is passed as one string so
