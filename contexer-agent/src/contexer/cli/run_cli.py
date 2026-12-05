@@ -221,6 +221,7 @@ def run(
         max_repair_rounds=rounds if rounds is not None else config.agent.max_repair_rounds,
         budget_usd=budget if budget is not None else config.agent.budget_usd,
         turn_timeout=config.agent.turn_timeout,
+        silence_timeout=config.agent.silence_timeout,
         command_timeout=config.review.command_timeout,
         judged_policy=config.gate.judged,
         replay_others=not no_replay,

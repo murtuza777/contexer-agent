@@ -15,6 +15,10 @@
   it; the repair-round and wall-clock limits still bound a run.
 * Contexer runs the user's own ``codex`` with whatever login it has
   (``codex login`` or ``CODEX_API_KEY``). It never handles credentials.
+* A turn is not ended early for silence (``silence_timeout``). Between two
+  items nothing arrives while the model reasons or writes a long change, the
+  same as when it is gone, and Codex reconnects on its own for a while. The
+  run shows the silence, and ``timeout`` ends the turn.
 """
 
 from __future__ import annotations
@@ -28,11 +32,13 @@ import time
 from pathlib import Path
 from typing import Any
 
-from contexer.agents.base import AgentTurn, CodingAgentAdapter, ProgressFn
+from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, ProgressFn, tell
 from contexer.agents.claude_code import agent_env
 from contexer.procutil import ProcessTree, spawn_tree
 
 _CHANGE_VERBS = {"add": "Created", "delete": "Deleted", "update": "Edited"}
+# The same change as a tool's name, for a view that words a call itself.
+_CHANGE_TOOLS = {"add": "write", "delete": "delete", "update": "edit"}
 
 
 class CodexAgent(CodingAgentAdapter):
@@ -87,8 +93,10 @@ class CodexAgent(CodingAgentAdapter):
         timeout: float = 900.0,
         budget_usd: float | None = None,
         on_progress: ProgressFn | None = None,
+        silence_timeout: float = 0.0,
     ) -> AgentTurn:
         # budget_usd is accepted for the interface; Codex reports no cost to enforce it with.
+        # silence_timeout too, and is not acted on (see the module's text): only `timeout` ends a turn here.
         try:
             return await asyncio.to_thread(self._run_blocking, Path(workdir), prompt, session_id, timeout, on_progress)
         except asyncio.CancelledError:
@@ -146,6 +154,10 @@ class _CodexStream:
         self.files: list[str] = []
         self.last_text = ""
         self.noise: list[str] = []
+        # Commands and tool calls that began and have not ended, by item id.
+        self.running: set[str] = set()
+        # Codex says a turn's tokens once, when the turn is over.
+        self.tokens: int | None = None
 
     def handle(self, event: dict[str, Any], on_progress: ProgressFn | None) -> None:
         kind = event.get("type")
@@ -155,34 +167,57 @@ class _CodexStream:
             self._item(kind, event.get("item") or {}, on_progress)
         elif kind == "turn.completed":
             self.completed = True
+            usage = event.get("usage") or {}
+            # Cached input is part of the input, and reasoning part of the output: the two are the whole.
+            counts = [usage.get(k) for k in ("input_tokens", "output_tokens")]
+            if any(isinstance(c, (int, float)) for c in counts):
+                self.tokens = sum(int(c) for c in counts if isinstance(c, (int, float)))
+                tell(on_progress, Progress("usage", tokens=self.tokens))
         elif kind == "turn.failed":
             self.failure = str((event.get("error") or {}).get("message") or "the turn failed")
         elif kind == "error":
             self.errors.append(str(event.get("message") or ""))
 
     def _item(self, kind: str, item: dict[str, Any], on_progress: ProgressFn | None) -> None:
+        """An item of the turn, passed on as progress. A command and a tool call have a start and an end,
+        so the agent is known to be inside one; an edit is reported when it is done."""
         item_type = item.get("type")
-        progress: str | None = None
+        item_id = str(item.get("id") or "")
+        edited = len(set(self.files)) or None
         if item_type == "command_execution" and kind == "item.started":
             self.tool_calls += 1
-            progress = f"$ {str(item.get('command') or '')[:100]}"
+            command = str(item.get("command") or "")[:100]
+            self._begin(item_id)
+            tell(on_progress, Progress("tool", f"$ {command}", tool="shell", target=command, running=bool(item_id), files=edited))
         elif item_type == "file_change" and kind == "item.completed":
             self.tool_calls += 1
             for change in item.get("changes") or []:
                 path = self._relative(str(change.get("path") or ""))
                 if path:
                     self.files.append(path)
-                    if on_progress:
-                        on_progress(f"{_CHANGE_VERBS.get(str(change.get('kind')), 'Changed')} {path}")
+                    change_kind = str(change.get("kind"))
+                    line = f"{_CHANGE_VERBS.get(change_kind, 'Changed')} {path}"
+                    tool = _CHANGE_TOOLS.get(change_kind, "edit")
+                    tell(on_progress, Progress("tool", line, tool=tool, target=path, files=len(set(self.files))))
         elif item_type == "mcp_tool_call" and kind == "item.started":
             self.tool_calls += 1
-            progress = f"{item.get('server')}.{item.get('tool')}"
+            name = f"{item.get('server')}.{item.get('tool')}"
+            self._begin(item_id)
+            tell(on_progress, Progress("tool", name, tool=name, running=bool(item_id), files=edited))
         elif item_type == "web_search" and kind == "item.started":
-            progress = f"search {str(item.get('query') or '')[:100]}"
+            query = str(item.get("query") or "")[:100]
+            tell(on_progress, Progress("tool", f"search {query}", tool="websearch", target=query, files=edited))
         elif item_type == "agent_message" and kind == "item.completed" and item.get("text"):
             self.last_text = str(item["text"])
-        if progress and on_progress:
-            on_progress(progress)
+            tell(on_progress, Progress("message", self.last_text))
+        if kind == "item.completed" and item_id in self.running:
+            self.running.discard(item_id)
+            if not self.running:
+                tell(on_progress, Progress("idle"))
+
+    def _begin(self, item_id: str) -> None:
+        if item_id:
+            self.running.add(item_id)
 
     def _relative(self, path: str) -> str:
         try:
@@ -196,6 +231,7 @@ class _CodexStream:
             summary=self.last_text[:4000],
             duration_seconds=duration,
             tool_calls=self.tool_calls,
+            tokens=self.tokens,
             files_touched=sorted(dict.fromkeys(self.files)),
         )
         if timed_out:

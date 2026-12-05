@@ -61,7 +61,7 @@ def test_the_lines_that_stay_say_each_attempt_and_name_the_checks_that_failed() 
     text = console.export_text()
 
     assert "Attempt 1 · implementing with claude-code" in text
-    assert "1 file changed · 23s · $0.65" in text
+    assert "1 file changed · 2 tool calls · 23s · $0.65" in text
     assert "2 of 3 checks proven · 1 failed" in text
     assert "Completing a task lowers the remaining count" in text and '"1 left"' in text  # the check that failed, and why
     assert "Adding a task shows it in the list" not in text  # a check that passed is not repeated in the log
@@ -122,7 +122,8 @@ def test_the_live_block_lists_every_check_with_its_state_and_what_is_happening_n
     assert any("Adding a task shows it in the list" in line for line in lines)  # all three checks, each on a line
     failing = next(line for line in lines if "Completing a task" in line)
     assert '"1 left"' in failing  # what the last attempt saw, next to the check it has to fix
-    assert any("Agent working" in line and "1 tool call" in line and "Edit app.js" in line for line in lines)
+    assert any("Agent working" in line and "1 tool call" in line for line in lines)
+    assert "    Edit app.js" in lines  # what it did last, on a line of its own under the status
     assert "1m 05s" in lines[-1] and "$0.65" in lines[-1]  # the footer: time and money so far
 
 
@@ -320,11 +321,22 @@ def test_the_view_at_a_width_reads_as_its_snapshot(width: int, colour: bool, mon
         others_failing=0,
     )  # fmt: skip
     _send(view, "strategy", "Triage: fresh approach. The same check failed twice in the same way.", move="fresh_approach", source="model", n=1)
-    _send(view, "attempt-start", at=40, n=2, doing="repairing", fresh=True, agent="claude-code")
-    _send(view, "agent", "Edit src/components/remaining-count.js")
+    _send(view, "attempt-start", at=40, n=2, doing="repairing", fresh=True, agent="claude-code (sonnet)", model="sonnet")
+    _send(view, "agent", "Read src/components/remaining-count.js", at=43, tool="Read", target="src/components/remaining-count.js")
+    _send(view, "agent-says", "The count is read before the task is marked done, so it is one behind. I'll move the update after it.", at=46, tokens=8_240)
+    _send(view, "agent", "Edit src/components/remaining-count.js", at=52, tool="Edit", target="src/components/remaining-count.js", files=1)
+    _send(view, "agent-idle", at=53)
+    _send(view, "agent", "Bash npm run build", at=58, tool="Bash", target="npm run build", running=True, files=1, tokens=21_900)
     block = new_console()
     block.print(view.live_block(now=65.0))
-    shown = console.export_text(styles=colour) + "--- the block that is redrawn ---\n" + block.export_text(styles=colour)
+    _send(view, "agent-idle", at=70)  # the build is over, and then the model sends nothing
+    quiet = new_console()
+    quiet.print(view.live_block(now=265.0))
+    shown = (
+        console.export_text(styles=colour)
+        + "--- the block that is redrawn ---\n" + block.export_text(styles=colour)
+        + "--- the block when the model has sent nothing for three minutes ---\n" + quiet.export_text(styles=colour)
+    )  # fmt: skip
     shown = "\n".join(line.rstrip() for line in shown.splitlines()) + "\n"  # the padding of a table is not part of it
 
     file = SNAPSHOTS / f"runview-{width}-{'colour' if colour else 'plain'}.txt"
@@ -332,4 +344,4 @@ def test_the_view_at_a_width_reads_as_its_snapshot(width: int, colour: bool, mon
         file.parent.mkdir(exist_ok=True)
         file.write_text(shown, encoding="utf-8", newline="\n")
     assert shown.splitlines() == file.read_text(encoding="utf-8").splitlines()
-    assert all(len(line) <= width for line in (console.export_text() + block.export_text()).splitlines())
+    assert all(len(line) <= width for line in (console.export_text() + block.export_text() + quiet.export_text()).splitlines())

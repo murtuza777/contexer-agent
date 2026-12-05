@@ -191,6 +191,10 @@ class AgentSettings(BaseModel):
     max_repair_rounds: int = 2
     budget_usd: float | None = None
     turn_timeout: float = 900.0
+    # Seconds a turn may go with nothing at all from the agent before it is ended early, with the model and
+    # the time in the reason; 0 turns it off. Acted on where the adapter can tell a silent model from an
+    # agent inside a long command (OpenCode); the others are left to turn_timeout.
+    silence_timeout: float = Field(default=240.0, ge=0)
     # A stronger model, in the form the agent takes, for what `model` could not fix: the run switches to it
     # once, after `escalate_after` repair rounds in a row that did not raise the best score (graph/facts.py).
     # Unset, escalate_after is 2, or less when the run has too few rounds for that (cli/run_resources.py:

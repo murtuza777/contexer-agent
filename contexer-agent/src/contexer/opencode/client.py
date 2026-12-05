@@ -18,6 +18,7 @@ from contexer.opencode.models import (
     OpenCodeDiffItem,
     OpenCodeHealth,
     OpenCodeMessage,
+    OpenCodePermission,
     OpenCodeSession,
     OpenCodeSessionStatus,
 )
@@ -300,6 +301,44 @@ class OpenCodeClient:
                 status_code=response.status_code,
                 response_body=response.text,
             ) from exc
+
+    async def list_permissions(self, directory: str | None = None) -> list[OpenCodePermission]:
+        """The permission requests the server is waiting on, of every session of the project in ``directory``.
+
+        Endpoint: GET /permission (opencode 1.4.3, server/routes/permission.ts). The server keeps them by
+        project, so ``directory`` names the one a session was created in.
+        """
+        params = {"directory": directory} if directory else None
+        response = await self._request("GET", "/permission", params=params)
+        try:
+            data = response.json()
+            items = data if isinstance(data, list) else data.get("value", [])
+            return [OpenCodePermission.model_validate(item) for item in items]
+        except Exception as exc:
+            raise OpenCodeAPIError(
+                f"Failed to parse permissions response: {exc}",
+                status_code=response.status_code,
+                response_body=response.text,
+            ) from exc
+
+    async def reply_permission(
+        self, request_id: str, reply: str, message: str | None = None, directory: str | None = None
+    ) -> bool:
+        """Answer a permission request: ``once``, ``always`` or ``reject``.
+
+        Endpoint: POST /permission/{requestID}/reply with ``{"reply", "message"?}``. A ``reject`` with a
+        message is given to the model as the reason and the turn goes on; one without ends the turn
+        (opencode 1.4.3, permission/index.ts and session/processor.ts).
+        """
+        body: dict[str, Any] = {"reply": reply}
+        if message:
+            body["message"] = message
+        params = {"directory": directory} if directory else None
+        response = await self._request("POST", f"/permission/{request_id}/reply", params=params, json_body=body)
+        try:
+            return bool(response.json())
+        except Exception:
+            return response.is_success
 
     async def abort(self, session_id: str) -> bool:
         """Abort an in-progress execution for a session.

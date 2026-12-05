@@ -17,7 +17,9 @@ from contexer.opencode.models import (
     OpenCodeExecutionResult,
     OpenCodeHealth,
     OpenCodeMessage,
+    OpenCodePermission,
     OpenCodeSession,
+    OpenCodeSessionStatus,
 )
 
 logger = logging.getLogger(__name__)
@@ -292,6 +294,18 @@ class OpenCodeAdapter(CodingAgent):
     async def get_diff(self, session_id: str) -> list[OpenCodeDiffItem]:
         """Retrieve Git diffs from OpenCode."""
         return await self.client.get_diff(session_id)
+
+    async def pending_permissions(self, session_id: str, directory: str | None = None) -> list[OpenCodePermission]:
+        """The permission requests of this session that wait for an answer. ``directory`` is the project the session is in."""
+        return [r for r in await self.client.list_permissions(directory) if r.sessionID == session_id]
+
+    async def refuse_permission(self, request_id: str, message: str, directory: str | None = None) -> bool:
+        """Refuse a permission request, with the reason the model is given. With a reason the turn goes on."""
+        return await self.client.reply_permission(request_id, "reject", message, directory)
+
+    async def get_status(self, session_id: str) -> OpenCodeSessionStatus | None:
+        """What the server says the session is doing: busy, or retrying a call with the provider's error. None when idle."""
+        return (await self.client.get_status()).get(session_id)
 
     async def abort(self, session_id: str) -> bool:
         """Send abort signal to the OpenCode session."""

@@ -17,6 +17,7 @@ Who decides what:
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -95,6 +96,7 @@ from contexer.graph.facts import (
 )
 from contexer.graph.routing import settle
 from contexer.graph.state import CARRIED_SCORE, UNSCORED, LoopState
+from contexer.graph.turn_events import TurnEvents
 from contexer.intent.store import IntentSpec
 from contexer.verification.verifier import Verifier
 
@@ -374,20 +376,27 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
         doing = "implementing" if n == 1 else "repairing"
         coder = ctx.coder(state, n)  # the second model's agent, from the attempt the run switched at
         _announce_checks(ctx)
-        ctx.detail("attempt-start", n=n, doing=doing, fresh=bool(fresh and n > 1), agent=coder.describe())
+        ctx.detail("attempt-start", n=n, doing=doing, fresh=bool(fresh and n > 1), agent=coder.describe(), model=coder.model)
         ctx.event("phase", f"Attempt {n}: {doing}{' (fresh session)' if fresh and n > 1 else ''} with {coder.describe()}")
         # Every prompt to the coding agent passes here: the first instruction, a repair, a restated job. What is
         # sent is masked, and the same text is kept as evidence in the run folder (never in a snapshot or a hand-off).
         sent = masked_for_agent(state["prompt"], ctx.secrets())
         write_whole(ctx.attempt_dir(n).path / PROMPT_FILE, sent)
-        turn = await coder.run_turn(
-            ctx.project,
-            sent,
-            session_id=None if fresh else state.get("session_id"),
-            timeout=ctx.settings.turn_timeout,
-            budget_usd=remaining,
-            on_progress=lambda line: ctx.event("agent", line),
-        )
+        # What the agent does, says and uses while it works is passed on as events, and so is its silence.
+        told = TurnEvents(ctx, coder)
+        quiet = asyncio.create_task(told.say_when_quiet())
+        try:
+            turn = await coder.run_turn(
+                ctx.project,
+                sent,
+                session_id=None if fresh else state.get("session_id"),
+                timeout=ctx.settings.turn_timeout,
+                budget_usd=remaining,
+                on_progress=told.watcher,
+                silence_timeout=ctx.settings.silence_timeout,
+            )
+        finally:
+            quiet.cancel()
         ctx.spent(cost + (turn.cost_usd or 0.0))  # so the agents that run next see it
         return {
             "n": n,
@@ -425,6 +434,8 @@ def make_nodes(ctx: RunContext) -> dict[str, Node]:
             cost_usd=turn.cost_usd,
             files=len(changed),
             spent_usd=state.get("cost_usd", 0.0),
+            tool_calls=turn.tool_calls,
+            tokens=turn.tokens,
         )
         if turn.status == "timeout" and changed:
             # The adapter says so (AgentTurn.status). The files are checked as they are; a pass on them is still

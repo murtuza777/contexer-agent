@@ -3,9 +3,11 @@
 import asyncio
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
+from contexer.agents.base import Progress, TurnWatcher
 from contexer.agents.opencode_agent import OpenCodeAgent
 from contexer.opencode.models import (
     ExecutionStatus,
@@ -70,6 +72,87 @@ async def test_tool_calls_are_reported_once_each_while_the_turn_runs(tmp_path: P
     assert progress[0] == "OpenCode session ses_1 working"
     assert progress[1:] == ["glob **/*", "read app.js", "edit app.js", "bash npm test"]
     assert turn.tool_calls == 4
+
+
+# -- what a watcher is told: the model at work, what it said, its calls and its tokens ------------------
+
+
+def _part(part_id: str, kind: str, **fields: Any) -> OpenCodePart:
+    return OpenCodePart.model_validate({"id": part_id, "type": kind, **fields})
+
+
+def _step_finish(part_id: str, tokens_in: int, out: int, reasoning: int = 0, read: int = 0) -> OpenCodePart:
+    tokens = {"input": tokens_in, "output": out, "reasoning": reasoning, "cache": {"read": read, "write": 0}}
+    return _part(part_id, "step-finish", reason="tool-calls", tokens=tokens, cost=0)
+
+
+class _Session:
+    """A session as `opencode serve` 1.4.3 returns it (session/processor.ts): a part is stored when it begins, with
+    no text and no end time, and again when it ends; a tool part goes pending, running, completed."""
+
+    def __init__(self) -> None:
+        self.user = OpenCodeMessage(info=OpenCodeMessageInfo(id="msg_0", role="user"), parts=[_part("u1", "text", text="Add delete buttons")])
+        self.parts: list[OpenCodePart] = []
+
+    async def get_messages(self, session_id: str) -> list[OpenCodeMessage]:
+        return [self.user, OpenCodeMessage(info=OpenCodeMessageInfo(id="msg_1", role="assistant"), parts=list(self.parts))]
+
+
+async def test_a_watcher_follows_the_model_from_its_first_thought_to_its_tokens(tmp_path: Path) -> None:
+    import contexer.agents.opencode_agent as module
+
+    session, seen = _Session(), []
+    watch, watcher = module._ToolWatch(tmp_path), TurnWatcher(seen.append)
+    app = str(tmp_path / "src" / "app.js")
+
+    async def poll() -> list[Progress]:
+        del seen[:]
+        await watch.poll(session, "ses_1", watcher)  # type: ignore[arg-type]
+        return list(seen)
+
+    assert await poll() == []  # the prompt is not something the agent said
+    session.parts = [_part("s1", "step-start"), _part("r1", "reasoning", text="", time={"start": 1})]
+    assert await poll() == [Progress("busy", "Thinking")]
+    assert await poll() == []  # the same thought: said once
+
+    session.parts[1] = _part("r1", "reasoning", text="The list has no delete.", time={"start": 1, "end": 2})
+    session.parts.append(_part("t1", "text", text="", time={"start": 2}))
+    assert await poll() == [Progress("busy", "Writing a message")]
+    session.parts[2] = _part("t1", "text", text="I'll add a delete button to every row.", time={"start": 2, "end": 3})
+    session.parts.append(_part("c1", "tool", callID="call_1", tool="edit", state={"status": "pending", "input": {}, "raw": ""}))
+    assert await poll() == [Progress("message", "I'll add a delete button to every row."), Progress("busy", "Writing a tool call")]
+
+    session.parts[3] = _part("c1", "tool", callID="call_1", tool="edit", state={"status": "running", "input": {"filePath": app}, "time": {"start": 4}})
+    assert await poll() == [Progress("tool", "edit src/app.js", tool="edit", target="src/app.js", running=True, files=1)]
+    assert await poll() == []  # the edit is still running: nothing new, and nothing is over
+
+    session.parts[3] = _part("c1", "tool", callID="call_1", tool="edit", state={"status": "completed", "input": {"filePath": app}})
+    session.parts.append(_step_finish("f1", 900, 80, reasoning=20, read=400))
+    assert await poll() == [Progress("idle"), Progress("usage", tokens=1400)]
+
+    # A call that began and ended between two looks: it is a call, and nothing is left running.
+    session.parts += [_part("s2", "step-start"), _part("c2", "tool", callID="call_2", tool="bash", state={"status": "completed", "input": {"command": "npm test"}})]
+    session.parts.append(_step_finish("f2", 1500, 100))
+    assert await poll() == [Progress("tool", "bash npm test", tool="bash", target="npm test", files=1), Progress("usage", tokens=3000)]
+    assert watch.count == 2 and watch.tokens == 3000
+
+
+async def test_a_turn_says_how_many_tokens_it_used_and_a_repair_turn_only_its_own(tmp_path: Path) -> None:
+    agent = OpenCodeAgent(model="azure/gpt-5.4", start_server=False)
+    fake = _FakeAdapter(tmp_path)
+    fake.parts = [_part("old-text", "text", text="An earlier answer."), _step_finish("old-finish", 5000, 500)]
+
+    async def send_prompt(session_id: str, prompt: str, wait: bool, timeout: float) -> OpenCodeExecutionResult:
+        fake.parts.append(_part("new-text", "text", text="Fixed the count.", time={"start": 1, "end": 2}))
+        fake.parts.append(_step_finish("new-finish", 1000, 200))
+        return OpenCodeExecutionResult(session_id=session_id, status=ExecutionStatus.COMPLETED, response_text="Fixed the count.")
+
+    fake.send_prompt = send_prompt  # type: ignore[method-assign]
+    agent._ensure_server = lambda workdir: fake  # type: ignore[method-assign]
+    seen: list[Progress] = []
+    turn = await agent.run_turn(tmp_path, "Fix the failing checks", session_id="ses_1", on_progress=TurnWatcher(seen.append))
+    assert turn.status == "completed" and turn.tokens == 1200
+    assert seen == [Progress("note", "OpenCode session ses_1 working"), Progress("message", "Fixed the count."), Progress("usage", tokens=1200)]
 
 
 def test_an_openrouter_key_picks_a_model_that_works_headless(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

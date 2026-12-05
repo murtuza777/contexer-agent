@@ -670,6 +670,34 @@ would never get a turn, and the message says which number to change.
 run uses. `contexer run --resume` continues on the model the run had
 reached.
 
+**A model that does not answer.** While the coding agent works, the run
+shows what it is doing, and says `no answer from <model> for 2m 10s` once
+the agent has sent nothing for half a minute. With OpenCode, a turn in
+which the model sends nothing at all for 4 minutes is ended, and the run
+says why: the model, how long, and OpenCode's own error when it reported
+one (a rate limit, a refused key). An agent that is inside a long command
+is not silent.
+
+```toml
+[agent]
+turn_timeout = 900       # seconds one turn may take, whatever the agent is doing
+silence_timeout = 240    # seconds with nothing at all from the agent; 0 turns it off
+```
+
+Raise `silence_timeout` for a model that thinks for minutes before it
+sends anything. Claude Code and Codex are not ended early (their streams
+cannot tell a model that is writing a long file from one that is gone), so
+there only `turn_timeout` ends a turn.
+
+**OpenCode's permission questions.** OpenCode can stop a tool call and ask
+whether it may go on (a path outside the project, the same call three
+times, any rule you set to `ask`). Nobody is there to answer during a run,
+so Contexer starts its server with those refused, and refuses any request
+that is pending all the same. The run says so: `! OpenCode asked to use C:\
+outside the project: refused`, and the model is told to work inside the
+project. What you allow in your own OpenCode configuration stays allowed;
+an `ask` is a `deny` for the run.
+
 Each of Contexer's agents can have its own model and step cap, so the
 cheap decisions can go to a small model:
 

@@ -91,7 +91,8 @@ def test_the_run_view_on_a_plain_console_is_one_line_per_event_and_draws_no_bloc
     assert lines == [
         "  Reading the project to plan the work",
         "> Attempt 1, implementing with claude-code",
-        "  1 file changed, 23s, $0.65",
+        "    Edit app.js",  # a log has no block that is redrawn: what the agent does is a line
+        "  1 file changed, 1 tool call, 23s, $0.65",
         "  not ok: 1 of 2 checks proven, 1 failed",
         '      not ok: Completing a task lowers the remaining count: expected "0 left", got "1 left"',
         "  warning: Triage: fresh approach. The same check failed twice.",
