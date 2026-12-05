@@ -1993,6 +1993,15 @@ moment the lock is held until it is released. A stop that waits for the
 current step to finish does not exist: the first press stops the agent
 at once.
 
+A terminal sends the press to every process in its foreground group, not
+only to Contexer, so the handler alone does not protect a git that is
+putting files back. The snapshot store's git, and the hand-off's git in
+the checkout, are started outside it (`procutil.run_to_the_end`: a process
+group of its own on Windows, a session of its own on POSIX), and where the
+press raises `KeyboardInterrupt` that is raised once the command has ended.
+A push and `ls-remote` stay on the terminal, where ssh may ask for a key's
+passphrase; a push that Ctrl+C ends leaves the commit on the local branch.
+
 **Errors** (`term.error`). Every error `contexer run` prints is three
 lines: what happened and why, `Next:` with the next step, and `Exit code
 N.` With `--json` it goes to stderr.

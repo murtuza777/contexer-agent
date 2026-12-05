@@ -22,6 +22,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from contexer.procutil import run_to_the_end
+
 SHADOW_DIR = Path(".contexer") / "shadow.git"
 
 # Files that hold a project's secrets, by name, as git ignore patterns. The one list: what is kept out of a
@@ -289,7 +291,8 @@ class ShadowRepo:
         env["GIT_WORK_TREE"] = str(self.work_tree)
         env.pop("GIT_INDEX_FILE", None)
         try:
-            proc = subprocess.run(
+            # Ctrl+C in the terminal must not end a git that is putting files back (procutil.run_to_the_end).
+            proc = run_to_the_end(
                 ["git", *_NO_PROGRAMS, *args],
                 cwd=self.work_tree,
                 env=env,

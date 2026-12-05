@@ -42,7 +42,7 @@ from contexer.crew.reviewer import found_by, holds_pull_request, prescan
 from contexer.crew.triage import MOVE_LABELS
 from contexer.evidence.screenshots import CheckScreenshot, check_screenshots
 from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
-from contexer.procutil import REPOSITORY_TOKENS
+from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
 
 if TYPE_CHECKING:
     from contexer.controller.models import RunOutcome
@@ -929,7 +929,7 @@ def _git(cwd: Path, *args: str, timeout: float = 30, tokens: bool = False) -> st
 def _git_in(cwd: Path, data: bytes, *args: str) -> str | None:
     """Run git with ``data`` on its standard input. What it printed, or None if it failed."""
     try:
-        out = subprocess.run(
+        out = run_to_the_end(
             ["git", "-c", "core.fsmonitor=false", *args], cwd=str(cwd), env=_git_env(False), input=data, capture_output=True, timeout=60
         )
     except (OSError, subprocess.SubprocessError):
@@ -948,7 +948,7 @@ def _git_raw(
     if index is not None:
         env["GIT_INDEX_FILE"] = str(index)
     try:
-        return subprocess.run(
+        return run_to_the_end(
             ["git", "-c", "core.fsmonitor=false", *args], cwd=str(cwd), env=env, input=data, capture_output=True, timeout=timeout
         )
     except (OSError, subprocess.SubprocessError):
@@ -1016,8 +1016,14 @@ def _run_git(cwd: Path, args: tuple[str, ...], timeout: float, *, tokens: bool =
     Without ``tokens`` (everything but a push) the environment has no repository token: a hook that
     runs on a commit is the project's code. The file-system monitor setting names a program too, and is
     never used.
+
+    Git that works in the checkout is not cut short by Ctrl+C in the terminal (``procutil.run_to_the_end``):
+    a `git add` or a commit that dies with the press leaves the index half written. Git that talks to the
+    remote (``tokens``) stays on the terminal: over ssh it may ask there for a key's passphrase, and a push
+    that Ctrl+C ends loses nothing, because the commit is on the local branch.
     """
-    return subprocess.run(
+    run = subprocess.run if tokens else run_to_the_end
+    return run(
         ["git", "-c", "core.fsmonitor=false", *args],
         cwd=str(cwd), env=_git_env(tokens), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
     )  # fmt: skip
