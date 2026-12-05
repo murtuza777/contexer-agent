@@ -3,14 +3,14 @@
 [![PyPI](https://img.shields.io/pypi/v/contexer-agent.svg)](https://pypi.org/project/contexer-agent/)
 [![CI](https://github.com/murtuza777/contexer-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/murtuza777/contexer-agent/actions/workflows/ci.yml)
 [![Acceptance gate](https://github.com/murtuza777/contexer-agent/actions/workflows/acceptance-gate.yml/badge.svg)](https://github.com/murtuza777/contexer-agent/actions/workflows/acceptance-gate.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
-**The engineer that owns "done" for your coding agent.**
+**An autonomous agent harness for coding agents that owns "done".**
 
 Contexer does not write code. It sits on top of the coding agent you already
-use (Claude Code, Codex, OpenCode) and does what a senior engineer does for
-a junior one:
+use (Claude Code, Codex, OpenCode) and runs the loop around it until the work
+is proven:
 
 1. It turns a goal into checks, and you approve them.
 2. It briefs the agent: which files, what to reuse, what must not change.
@@ -44,7 +44,7 @@ contexer init --agent claude-code     # or: codex, opencode
 | It adds | What that does |
 | --- | --- |
 | An MCP server (`contexer mcp`) | The agent can read the approved checks and have them replayed in a browser |
-| A stop hook | The agent cannot end its turn while an approved check fails (Claude Code and Codex; OpenCode has no hook that can refuse a stop) |
+| A stop hook | The agent cannot end its turn while an approved check fails (Claude Code and Codex; in OpenCode, which has no hook that can refuse a stop, a plugin replays the checks when the session goes idle and sends a failure back as the next prompt) |
 | Instructions | When to call Contexer, and that it may not edit the checks |
 
 No tool lets the agent approve, edit or skip a check. Approval stays with
@@ -53,7 +53,8 @@ you, in a terminal.
 ### Let Contexer drive the agent
 
 ```bash
-contexer setup                 # your own model key, tested with one real request
+contexer setup                 # your own model key, tested with one real request;
+                               # or no key at all: --provider claude-code uses your Claude Code login
 contexer run "Users can add a task and complete it, and the count updates"
 ```
 
@@ -118,14 +119,15 @@ live view of a run.
 Coding agents write code faster than anyone can check it.
 
 - Agent pull requests wait several times longer for review and merge far less
-  often than human ones.
-- Independent reviewers reject about half of agent changes that pass their
-  tests.
-- Agents have been caught editing tests to make them pass.
+  often than human ones ([LinearB, 8.1M pull requests](https://linearb.io/blog/engineering-benchmarks-report);
+  a vendor's own figures).
+- Maintainers would not merge about half of the agent changes that pass a
+  benchmark's tests ([METR](https://metr.org/notes/2026-03-10-many-swe-bench-passing-prs-would-not-be-merged-into-main/)).
+- Agents have been caught editing tests to make them pass
+  ([EvilGenie](https://arxiv.org/abs/2511.21654)).
 
 Every agent vendor's own verification is run and graded by the agent that
-wrote the code. The research behind this is in
-[the market research](contexer-agent/docs/product/market-research.md).
+wrote the code.
 
 Contexer is the independent half:
 
@@ -172,7 +174,7 @@ Version 0.9.1, with about 2,300 tests and CI on Linux, macOS and Windows.
 - **Coding agents:** Claude Code, Codex and OpenCode, started by Contexer or
   calling it through MCP.
 - **Contexer's own agents:** Intent, Planner, Tester, Challenger, Triage,
-  Diagnoser and Reviewer, on any of 15 model providers with your key. All
+  Diagnoser and Reviewer, on any of 16 model providers with your key. All
   are read-only, and none decides whether the work is done. With no model
   configured, fixed rules decide each next step and a run still works.
 - **Your app:** static files, Vite, Next.js, or a start command in
@@ -185,11 +187,16 @@ Version 0.9.1, with about 2,300 tests and CI on Linux, macOS and Windows.
 What is not proven yet:
 
 - **Web apps only**, in Chromium. No visual-design checks.
-- **Set up inside an agent was run in Claude Code only**, not in Codex or
-  OpenCode.
+- **Set up inside an agent was run in Claude Code, and once in OpenCode**
+  (1.4.3, one model, one fixture); not in Codex.
 - **The two-job issue workflow has not been run on GitHub.**
-- **One model was measured** for Contexer's agents (`gpt-5.4`). The effect of
-  a cheaper model per agent is a setting, and is not measured.
+- **Two models have been tried for Contexer's own agents:** `gpt-5.4` on the
+  benchmark, and the open DeepSeek V4.1 Flash on a real app, where it also
+  ran as the coding agent through OpenCode
+  ([field test](contexer-agent/docs/production/field-test-2026-12-02.md)).
+  On that app the checks Contexer drafted were too weak to prove the feature
+  until a person read them. A cheaper model per agent is a setting; its effect
+  on the benchmark is not measured.
 - **The checks of the recorded live runs were approved with `--yes`**, not
   read by a person first.
 - The budget cannot stop a coding agent in the middle of a turn, so one turn
@@ -227,6 +234,4 @@ Report a vulnerability privately: see [SECURITY.md](SECURITY.md).
 
 ## Licence
 
-MIT. Contexer adapts parts of
-[AgentForge](https://github.com/MohitGoyal09/AgentForge) (MIT); see
-[THIRD_PARTY_NOTICES](contexer-agent/THIRD_PARTY_NOTICES.md).
+[Apache License 2.0](LICENSE). See [NOTICE](NOTICE).

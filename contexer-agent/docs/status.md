@@ -15,7 +15,7 @@ Version 0.9.1. What works today, with about 2,300 tests and CI:
   failures go back with what the browser saw; an attempt that makes things
   worse is undone; the diff of a passing run is read once. It can wait for
   an answer, be stopped with Ctrl+C, and continue with `--resume`.
-- **Seven agents of Contexer's own**, on any of 15 providers with your key:
+- **Seven agents of Contexer's own**, on any of 16 providers with your key:
   Intent, Planner, Tester, Challenger, Triage, Diagnoser and Reviewer. None of them decides
   whether the work is done. With no model configured, fixed rules decide
   each next step and the run still works.
@@ -78,8 +78,8 @@ Honest gaps:
 
 ## What is next
 
-In order, and why, in
-[launch.md](agentic/launch.md):
+In order (the full list is in [the roadmap](production/roadmap.md) and the
+[open issues](https://github.com/murtuza777/contexer-agent/issues)):
 
 | Next | What it is for |
 | --- | --- |

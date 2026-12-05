@@ -54,15 +54,5 @@ date with the code.
 
 | Document | Covers |
 | --- | --- |
-| [Market research](product/market-research.md) | Who has the problem and what they pay for (October 2026) |
-| [Technical landscape](product/technical-landscape.md) | The projects Contexer builds on, and its competitors (October 2026) |
-| [Product plan](product/product-plan.md) | The plan versions 0.1 to 0.4 followed |
 | [Technical plan](archive/technical-plan-0.1-to-0.4.md) | Milestones and formats for 0.1 to 0.4 |
 | [Earlier multi-agent plans](archive/multi-agent/design.md) | Archived; superseded by the agentic harness: [design](archive/multi-agent/design.md), [PRD](archive/multi-agent/prd.md), [BRD](archive/multi-agent/brd.md), [build plan](archive/multi-agent/build-plan.md), [LangGraph study](archive/multi-agent/langgraph-port.md) |
-
-## Around the product
-
-| Document | Covers |
-| --- | --- |
-| [Website](../../website/README.md) | The landing page: run, build, deploy |
-| [Launch kit](../../marketing/product-hunt.md) | Product Hunt copy, gallery and the launch video's sources |

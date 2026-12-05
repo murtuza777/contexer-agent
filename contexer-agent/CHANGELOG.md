@@ -75,6 +75,18 @@ Two reviewers read all of it before the release; what they found is fixed and sa
   not complete says why under its closing line. Tried live with OpenCode on an Azure `gpt-5.4` deployment;
   not yet with Claude Code or Codex (`#182`).
 
+### Changed
+
+- **Contexer is described as an autonomous agent harness for coding agents that owns "done"**, in the
+  README, on PyPI and in `contexer --help`, not as an engineer.
+- **Contexer is licensed under the Apache License 2.0, not MIT.** Apache 2.0 adds an express patent grant
+  from every contributor and says how contributions are licensed. Releases up to 0.9.0 stay available under
+  MIT. A `NOTICE` file is added at the root and in the package, and the wheel carries it with `LICENSE`.
+- **The repository holds the tool and its docs only.** The landing page (`website/`), the launch kit and
+  video (`marketing/`), the vendored agent skills used to build the page (`.agents/`, `skills-lock.json`),
+  the October 2026 market research and launch brief (`docs/product/`, `docs/agentic/launch.md`) are
+  removed. They remain in the git history. The README cites its sources directly.
+
 ### Fixed
 
 - **With OpenCode and no coding model saved, a run builds on the model you chose for Contexer, and says so
@@ -1208,7 +1220,7 @@ is still open are in [docs/agentic/readiness.md](docs/agentic/readiness.md).
   `CONTEXER_ENGINE=classic`: remove the variable. `contexer bench --suite
   repair` has no `--engine` any more and reports one row.
 - **The interactive shell.** `contexer` with no command now prints the help.
-  The shell was an earlier, separate chat agent (adapted from AgentForge)
+  The shell was an earlier, separate chat agent
   that no command used; Contexer drives Claude Code, Codex and OpenCode
   instead. Removed with it: `runtime/`, `tools/`, `safety/`, `state/`,
   `context/`, `mcp/`, `project/`, the shell's settings

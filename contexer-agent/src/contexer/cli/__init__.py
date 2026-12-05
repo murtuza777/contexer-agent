@@ -86,7 +86,7 @@ def main(
         is_eager=True,
     ),
 ) -> None:
-    """Contexer — the AI engineer that owns "done".
+    """Contexer — an autonomous agent harness for coding agents that owns "done".
 
     Commands such as ``verify``, ``replay`` and ``contract`` exit with a
     gate code: 0 pass, 1 fail, 2 needs action, 3 error.

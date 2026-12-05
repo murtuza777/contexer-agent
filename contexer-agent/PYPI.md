@@ -1,6 +1,6 @@
 # Contexer
 
-**Proof that your coding agent is actually done.**
+**An autonomous agent harness for coding agents that owns "done".**
 
 Contexer sits on top of the coding agents you already use: Claude Code, Codex
 and OpenCode. It turns a goal (or a GitHub issue) into checks you approve, has
@@ -65,4 +65,4 @@ into a proven pull request after you approve its checks in one comment.
 - Architecture: https://github.com/murtuza777/contexer-agent/blob/main/contexer-agent/docs/architecture.md
 - Changelog: https://github.com/murtuza777/contexer-agent/blob/main/contexer-agent/CHANGELOG.md
 
-MIT licensed.
+Apache License 2.0.

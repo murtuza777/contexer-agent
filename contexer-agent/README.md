@@ -303,7 +303,7 @@ no-reports = "npx wrangler d1 execute DB --local --file tests/contexer/empty.sql
 | --- | --- |
 | `cli/` | The commands. `term.py` is the terminal design they all share: no boxes, colour only for outcomes, aligned summaries, a live line while work runs |
 | `config/` | `contexer.toml`, and the user's settings and keys in `~/.contexer/` |
-| `llm/` | The 15-provider catalog, model discovery, key checks and OpenRouter's free-request count, and the drafting model clients |
+| `llm/` | The 16-provider catalog, model discovery, key checks and OpenRouter's free-request count, and the drafting model clients |
 | `contract/` | Contract model, canonical sha256, approval, file store |
 | `verification/` | The closed check DSL, the Playwright runner (screenshots, traces), and the verifier. Verdicts are `verified`, `refuted` or `unverified`, each labelled `proven`, `LLM-judged` or `heuristic` |
 | `gate/` | Fail-safe gate decision and the `VerificationSession` |
