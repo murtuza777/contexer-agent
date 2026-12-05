@@ -280,7 +280,7 @@ async def run_verification(
                     path = store.save(drafted)
                     term.fields(console, [("Draft", escape(term.path(path)))])
                     warn_if_weak_draft(console, drafted, analyzer.last_error)
-                    contracts = [drafted, *contracts]
+                    contracts = [drafted, *(c for c in contracts if c.id != drafted.id)]  # not the draft it replaced
             if not_tested and not contracts:
                 result = session.result(app, [], GateDecision(outcome="needs_action", reasons=[not_tested]), require_approval=False)
             else:

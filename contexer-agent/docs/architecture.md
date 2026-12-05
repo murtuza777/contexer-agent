@@ -182,25 +182,8 @@ there only because `langchain-anthropic` needs it.
   (approved, but the content changed since). A modified contract never runs
   as approved.
 - **Ids**: `slugify` keeps up to 6 words without stop words (`"contract"` if
-  none); `ContractStore.unique_id` appends `-2`, `-3`. A draft Contexer made
-  from the same goal that nobody approved is replaced by the next draft (its
-  id is given again), so trying a goal several times leaves one draft. A
-  contract somebody approved, one written by hand (`source` is `user`) and
-  one for another goal are never replaced.
-- **Approver**: `--by`, else `git config user.name`, else `USER`/`USERNAME`,
-  else `unknown`. The issue flow records the approving GitHub login.
-
-### Verdicts and outcomes
-
-| Verdict (per check) | Rule (`verification/models.py`) |
-| --- | --- |
-| `verified` | The check passed |
-| `unverified` | A step could not act (`blocked`) or a step failed: nothing was decided |
-| `refuted` | The steps ran and an expectation was observed to fail |
-
-Each verdict carries its method: `proven` (`method == "assertion"`, executed
-in the browser), `LLM-judged` (`judgment`) or `heuristic` (keyword matching,
-confidence capped at 0.6). Only proven verdicts gate, plus judged ones when
+  none); `ContractStore.unique_id` appends `-2`, `-3`. A second draft of one goal is numbered, never
+  written over the first. Only proven verdicts gate, plus judged ones when
 `[gate] judged = "block"`. No command gives the verifier a model today, so a
 criterion with no check is always `heuristic`: advice by default, and under
 `block` undecided, which ends the gate "needs action" (exit 2) and names the

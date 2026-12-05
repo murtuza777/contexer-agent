@@ -18,7 +18,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from contexer.contract.keys import UnknownKey, unknown_keys
-from contexer.contract.models import Contract, slugify
+from contexer.contract.models import CONTRACT_VERSION, Contract, slugify
 
 CONTEXER_DIR = ".contexer"
 CONTRACTS_DIR = "contracts"
@@ -68,6 +68,24 @@ class ContractStore:
     def path_for(self, contract_id: str) -> Path:
         return self.root / f"{contract_id}.json"
 
+    def _entry(self, contract_id: str) -> Path | None:
+        """The project's file for this id as the folder names it, or None.
+
+        Windows and macOS open ``todo-basics.json`` for ``Todo-Basics``. The file was then judged by a name it
+        does not have: called unreadable, and removed without a question under ``--yes``. So the id is
+        matched against the folder's own entries: the exact name first, then the one name that differs
+        only in case.
+        """
+        try:
+            names = [entry.name for entry in self.root.iterdir() if entry.suffix == ".json"]
+        except OSError:
+            return None
+        wanted = f"{contract_id}.json"
+        if wanted in names:
+            return self.root / wanted
+        alike = [name for name in names if name.casefold() == wanted.casefold()]
+        return self.root / alike[0] if len(alike) == 1 else None
+
     def exists(self, contract_id: str) -> bool:
         return self.path_for(contract_id).is_file()
 
@@ -101,8 +119,8 @@ class ContractStore:
         candidate = Path(ref)
         if candidate.suffix == ".json" and candidate.is_file():
             return candidate
-        path = self.path_for(ref)
-        if not path.is_file():
+        path = self._entry(ref) if _is_an_id(ref) else None
+        if path is None or not path.is_file():
             known = ", ".join(c.id for c in self.readable()[0]) or "none"
             raise _NoSuchContract(f"No contract '{ref}' in {self.root} (known: {known})")
         return path
@@ -115,32 +133,22 @@ class ContractStore:
         return path
 
     def unique_id(self, text: str) -> str:
-        """The id for a contract drafted from the goal ``text``: one no contract has, or the draft it replaces.
+        """An id for a contract drafted from the goal ``text`` that no contract of the project has.
 
-        A draft Contexer made from the same goal that nobody approved is replaced by the next one: its id is
-        given again, and saving under it overwrites the file. Every try of a goal used to leave one more
-        (``page-says-hello``, ``-2``, ``-3``), and the gate then asked for each to be approved. Never given
-        again: a contract somebody approved (edited since or not), one written by hand (``source`` is
-        ``user``), one drafted from another goal, and a file that cannot be read.
+        A second draft of one goal is numbered (``page-says-hello-2``), never written over the first: nothing
+        in a file says whether a person has edited it since Contexer wrote it, and the note under a weak draft
+        asks them to. A draft nobody wants is removed with ``contexer contract remove``.
         """
         base = slugify(text)
         candidate, n = base, 2
-        while self.exists(candidate) and not self._replaceable(candidate, text):
+        while self.exists(candidate):
             candidate, n = f"{base}-{n}", n + 1
         return candidate
 
-    def _replaceable(self, contract_id: str, goal: str) -> bool:
-        try:
-            contract = self._read(self.path_for(contract_id))
-        except ContractError:
-            return False
-        same_goal = " ".join(contract.goal.split()).casefold() == " ".join(goal.split()).casefold()
-        return contract.status == "draft" and contract.source in ("llm", "rules") and same_goal
-
     def contract_file(self, contract_id: str) -> Path:
         """The file of the project's contract of this id, whether or not it can be read. An id is a name, never a path."""
-        path = self.path_for(contract_id)
-        if not _is_an_id(contract_id) or not path.is_file():
+        path = self._entry(contract_id) if _is_an_id(contract_id) else None
+        if path is None or not path.is_file():
             known = ", ".join(c.id for c in self.readable()[0]) or "none"
             raise _NoSuchContract(f"No contract '{contract_id}' in {self.root} (known: {known})")
         return path
@@ -169,6 +177,11 @@ class ContractStore:
         try:
             data = json.loads(_text(path.read_bytes()))
             unknown = unknown_keys(data)
+            if unknown and _newer(data):
+                raise ContractError(
+                    f"Invalid contract file {path}: it was written by a newer Contexer (contract version "
+                    f"{data['version']}; this one reads version {CONTRACT_VERSION}). Upgrade Contexer to read it"
+                )
             if unknown:  # said first: a misspelt key is also why the key it was meant to be is "missing"
                 raise ContractError(f"Invalid contract file {path}: {_not_keys(unknown, data)}")
             contract = Contract.model_validate(data)
@@ -186,8 +199,17 @@ class ContractStore:
         return contract
 
 
+def _newer(data: Any) -> bool:
+    version = data.get("version") if isinstance(data, dict) else None
+    return isinstance(version, int) and not isinstance(version, bool) and version > CONTRACT_VERSION
+
+
+def _file_text(contract: Contract) -> str:
+    return json.dumps(contract.to_file_dict(), indent=2, ensure_ascii=False) + "\n"
+
+
 def _write(contract: Contract, path: Path) -> None:
-    path.write_text(json.dumps(contract.to_file_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    path.write_text(_file_text(contract), encoding="utf-8")
 
 
 def _text(raw: bytes) -> str:

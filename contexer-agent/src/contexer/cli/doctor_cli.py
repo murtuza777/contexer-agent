@@ -395,13 +395,17 @@ def _model_findings(provider: str, model: str) -> list[Finding]:
                 reached.append(Finding("Provider", "ok", f"{choice.spec.label} answers at {choice.base_url}"))
         except discovery.DiscoveryError as exc:
             listed = []  # it was asked once: the record below does not ask again
+            cannot = isinstance(exc, discovery.ProviderUnreachable) or "rejected the key" in str(exc)
             reached.append(
                 Finding(
                     "Provider",
                     "warn",
                     str(exc),
                     "`contexer run` and `contexer test` cannot draft or test until it answers: start it, or correct "
-                    "the address or the key with `contexer setup`",
+                    "the address or the key with `contexer setup`"
+                    if cannot
+                    else "it does not list its models, which some gateways do not; a run may still work: "
+                    "`contexer setup` tests one real request",
                 )
             )
         record = model_capabilities(choice.spec.id, choice.model, api_key=choice.api_key, base_url=choice.base_url, models=listed)

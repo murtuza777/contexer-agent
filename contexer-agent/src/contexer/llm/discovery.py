@@ -54,7 +54,7 @@ def _get(
     try:
         with httpx.Client(timeout=timeout, transport=transport) as client:
             response = client.get(url, headers=_headers(spec, api_key))
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:  # InvalidURL is not an HTTPError: a malformed address
         raise ProviderUnreachable(f"could not reach {spec.label} at {url}: {exc}") from exc
     if response.status_code in (401, 403):
         raise DiscoveryError(f"{spec.label} rejected the key (HTTP {response.status_code}). Check it at {spec.keys_url or url}.")

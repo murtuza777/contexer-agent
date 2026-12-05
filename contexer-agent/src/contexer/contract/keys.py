@@ -33,6 +33,10 @@ _PARTS: dict[type[BaseModel], str] = {
 }
 
 
+# How a key that is a note begins: "_comment", "$schema", "//". Such a key is nobody's misspelling.
+_NOTE_KEYS = ("_", "$", "//")
+
+
 class UnknownKey(NamedTuple):
     """A key no model reads: where it is (as the validation library gives places), and what could be there."""
 
@@ -53,6 +57,8 @@ def unknown_keys(data: Any, model: type[BaseModel] = Contract, loc: tuple[int | 
     keys = _keys(model)
     found: list[UnknownKey] = []
     for key, value in data.items():
+        if str(key).startswith(_NOTE_KEYS):
+            continue  # a note of the person's own, which every earlier version read past
         if key not in keys:
             found.append(UnknownKey(loc, str(key), _PARTS.get(model, "that part of a contract"), _names(model)))
             continue

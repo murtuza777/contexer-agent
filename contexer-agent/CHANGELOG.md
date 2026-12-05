@@ -29,7 +29,8 @@ From two audits of 2026-12-04: a newcomer's first hour, and mistakes in a projec
   `judged = "block"` now blocks.** `"criterias"` gave a contract with no checks that `contract approve`
   approved; `"chek"` turned a criterion into advice, so a replay said PASS; `"maxx"` turned "exactly 1" into
   "at least 1". A contract read from a file is now compared with what Contexer reads, and a key nothing reads
-  is refused by name with the key it was probably meant to be. What a model drafts is read as before. Under
+  is refused by name with the key it was probably meant to be. What a model drafts is read as before. A key that
+  begins with `_`, `$` or `//` is a note and is read past, and a file from a newer Contexer is said to be that. Under
   `[gate] judged = "block"` (or `--judged block`) a criterion with no check ends the gate "needs action";
   before, the setting changed nothing. `verify` and `replay` now read the setting from `contexer.toml`
   (`REL-28`).
@@ -37,7 +38,8 @@ From two audits of 2026-12-04: a newcomer's first hour, and mistakes in a projec
   off in the middle, or with `"action": "tap"`, ended `contexer contract list` and `contexer run` in a
   traceback, gave `replay` and `verify` a usage box and exit 2, and put a validation library's text in
   `doctor`. Now each command says which file, where in it (`criterion 1 (add-shows-task), step 2, action`),
-  what is there and what can be, then what to do next. `contract list` still lists the contracts it can
+  what is there and what can be, then what to do next. For `replay` and `verify` that is a change of exit
+  code, from 2 to 3. `contract list` still lists the contracts it can
   read, and `contexer test` reads them before a model is built (`DX-16`).
 - **A contract saved by a Windows tool is read, or refused with a sentence.** Windows PowerShell 5.1's `>`
   writes a byte-order mark, or UTF-16. With the mark a contract was "Unexpected UTF-8 BOM"; in UTF-16,
@@ -49,11 +51,10 @@ From two audits of 2026-12-04: a newcomer's first hour, and mistakes in a projec
   `contexer doctor` showed a tick. The run and the test now name the model, its provider and its address and
   give the next commands, and doctor asks the provider once, waits at most 8 seconds, and warns when it
   cannot be reached or refuses the key (`DX-17`).
-- **`contexer run "<goal>"` before setup says to run `contexer setup`, and trying a goal again leaves one
-  draft.** Such a run used to start the app, save checks from fixed rules and ask for them to be approved; it
-  now stops first with what `contexer test` says. A draft nobody approved is replaced by the next draft of the
-  same goal instead of being numbered `-2`, `-3`; a contract somebody approved or wrote by hand is never
-  replaced (`DX-20`).
+- **`contexer run "<goal>"` before setup says to run `contexer setup`.** Such a run used to start the app, save checks from fixed rules and ask for them to be approved; it
+  now stops first with what `contexer test` says. A second draft of one goal is still numbered (`-2`), never
+  written over the first, because nothing in a file says whether a person has edited it; remove one you do
+  not want with `contexer contract remove` (`DX-20`).
 
 ## 0.9.1 — 2026-12-05
 

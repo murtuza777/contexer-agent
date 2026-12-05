@@ -2131,7 +2131,8 @@ their issues.
   for approval, never naming `contexer setup`. Every try of a goal left one more draft, and no command removed
   a contract.
 - **Built 2026-12-05.** `cli/run_cli.py` refuses before the app starts, with the sentence `contexer test` uses.
-  `contract/store.py: unique_id` gives again the id of an unapproved draft Contexer made from the same goal.
+  Replacing an unapproved draft of the same goal was built and taken out after review: nothing in a file says
+  whether a person edited it, so a second draft is still numbered.
   `contexer contract remove ID` in `cli/gate_cli.py`; the gate's draft message names it. Tests in
   `tests/test_run_errors.py`, `tests/test_contract_store.py`, `tests/test_contract_files.py`.
 - **Not done.** A Contexer draft edited by hand is replaced when the same goal is drafted again. Removing a

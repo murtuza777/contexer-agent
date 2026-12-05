@@ -123,19 +123,6 @@ def test_y_on_a_pipe_with_no_terminal_does_not_approve(project: Path, tmp_path: 
     assert "not a terminal" in out and "contexer contract approve" in out and "--yes" in out
 
 
-def test_the_same_goal_run_again_replaces_the_draft_nobody_approved(
-    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, terminal: None
-) -> None:
-    """DX-20: every try of a goal left one more draft (`-2`, `-3`), and the gate then asked for each to be approved."""
-    first = _goal_run(project, tmp_path, monkeypatch, input="n\n")
-    assert first.exit_code == 2, first.output
-    drafted = _only(project)
-
-    again = CliRunner().invoke(cli, ["run", "--dir", str(project), "--agent", "scripted", GOAL, "--model", _turns(tmp_path)], input="n\n")
-
-    assert again.exit_code == 2, again.output
-    assert _only(project).id == drafted.id and _only(project).status == "draft"
-    assert f"{drafted.id}-2" not in _plain(again.output)
 
 
 @pytest.mark.parametrize("typed", ["\n", "x\nn\n", "1\nn\n", "yy\nn\n"])

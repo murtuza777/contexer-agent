@@ -91,7 +91,7 @@ def test_unique_ids_and_slugs(tmp_path: Path) -> None:
     assert store.unique_id("Add a task") == f"{first}-2"
 
 
-# -- a draft nobody approved is replaced by the next draft of the same goal (DX-20) ------------------------
+# -- a second draft of one goal is numbered, never written over the first ------------------------------------
 
 HELLO = "The page says hello"
 
@@ -103,49 +103,55 @@ def _drafted(store: ContractStore, goal: str = HELLO, source: str = "llm") -> Co
     return drafted
 
 
-@pytest.mark.parametrize("source", ["llm", "rules"])
-def test_drafting_the_same_goal_again_replaces_the_draft_nobody_approved(tmp_path: Path, source: str) -> None:
-    """Seen on 0.9.0: four tries of one goal left `page-says-hello`, `-2`, `-3` and `-4`, and the gate asked for each."""
+# -- drafts are numbered, never replaced; ids and notes (found in the review of this batch) -----------------
+
+
+def test_a_draft_a_person_edited_is_never_replaced(tmp_path: Path) -> None:
+    """The weak-draft note tells the person to edit the file; the next draft of the goal then wrote over it."""
     store = ContractStore(tmp_path)
-    first = _drafted(store, source=source)
+    first = _drafted(store, source="rules")
+    path = store.path_for(first.id)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["criteria"][0]["description"] = "The heading says hello, as I want it"
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
-    assert store.unique_id(HELLO) == first.id == "page-says-hello"
-    assert store.unique_id("  the page   says HELLO ") == first.id  # the same goal, typed a little differently
-    assert [_drafted(store, source=source).id for _ in range(3)] == [first.id] * 3
-    assert [c.id for c in store.list()] == [first.id]
-
-
-def test_a_contract_somebody_approved_is_never_replaced(tmp_path: Path) -> None:
-    store = ContractStore(tmp_path)
-    first = _drafted(store)
-    store.approve(first.id, by="alice")
-    assert store.unique_id(HELLO) == "page-says-hello-2"
-
-    # Approved and edited since: a person stood behind it once, so it is theirs to look at, not to overwrite.
-    edited = store.load(first.id)
-    edited.goal = HELLO + " (and goodbye)"
-    store.save(edited)
-    assert store.load(first.id).status == "modified"
-    assert store.unique_id(HELLO) == "page-says-hello-2"
-
-    # The second draft of that goal is the one the third replaces.
-    second = _drafted(store)
-    assert second.id == "page-says-hello-2" and store.unique_id(HELLO) == "page-says-hello-2"
-    assert {c.id for c in store.list()} == {"page-says-hello", "page-says-hello-2"}
-
-
-def test_a_contract_written_by_hand_or_for_another_goal_is_never_replaced(tmp_path: Path) -> None:
-    store = ContractStore(tmp_path)
-    by_hand = _drafted(store, source="user")  # nothing drafted it: a person wrote the file
-    assert store.unique_id(HELLO) == f"{by_hand.id}-2"
-
-    other = ContractStore(tmp_path / "other")
-    other.save(_contract("page-says-hello").model_copy(update={"goal": "The page says hello to Ada", "source": "llm"}))
-    assert other.unique_id(HELLO) == "page-says-hello-2"  # the same id from another goal
-
-
-def test_a_contract_file_that_cannot_be_read_is_never_replaced(tmp_path: Path) -> None:
-    store = ContractStore(tmp_path)
-    first = _drafted(store)
-    store.path_for(first.id).write_text("{ not json", encoding="utf-8")
     assert store.unique_id(HELLO) == f"{first.id}-2"
+    assert "as I want it" in path.read_text(encoding="utf-8")
+
+
+def test_a_draft_a_model_wrote_is_never_replaced(tmp_path: Path) -> None:
+    """Drafting again while the model is unreachable falls back to fixed rules: that must not replace a model's draft."""
+    store = ContractStore(tmp_path)
+    first = _drafted(store, source="llm")
+    assert store.unique_id(HELLO) == f"{first.id}-2"
+
+
+def test_an_id_typed_in_another_case_finds_the_contract_and_never_another_file(tmp_path: Path) -> None:
+    """On Windows and macOS `Todo-Basics` opened `todo-basics.json`, was called unreadable, and `remove --yes` deleted it."""
+    store = ContractStore(tmp_path)
+    store.save(_contract("add-task"))
+    assert store.load("Add-Task").id == "add-task"
+    assert store.contract_file("Add-Task").name == "add-task.json"
+
+
+def test_a_key_that_is_a_note_is_not_a_misspelling(tmp_path: Path) -> None:
+    """Every earlier version read a file with a note of the person's own in it; one such key stopped the whole project."""
+    store = ContractStore(tmp_path)
+    path = store.save(_contract("add-task"))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["_comment"] = "why this contract exists"
+    data["criteria"][0]["//"] = "a note"
+    data["$schema"] = "https://example.com/contract.json"
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    assert store.load("add-task").id == "add-task"
+
+
+def test_a_contract_from_a_newer_contexer_is_said_to_be_that(tmp_path: Path) -> None:
+    store = ContractStore(tmp_path)
+    path = store.save(_contract("add-task"))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["version"] = int(data.get("version", 1)) + 1
+    data["something_new"] = True
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    with pytest.raises(ContractError, match="newer Contexer"):
+        store.load("add-task")
