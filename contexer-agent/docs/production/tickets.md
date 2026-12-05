@@ -31,7 +31,7 @@ Not listed: what was fixed on 2026-11-24 ([audit.md](audit.md) §4).
 | I | COST-5, COST-6, COST-7, COST-8, CTX-6, MOD-6, MOD-7, MOD-8, EVAL-4, EVAL-5, REL-12 ([cost.md](cost.md)) |
 | J | AGT-5, AGT-6, AGT-7, SEC-11, REL-13, REL-14, REL-15, REL-16, REL-17, REL-18, DX-6, DX-7; open: CLN-2 ([field test](field-test-2026-12-02.md)) |
 | K | DX-8, MOD-9, DX-9, DX-10; open: MOD-10 (first setup as a new user, 2026-12-03) |
-| L | REL-21, REL-23, SEC-12, DX-13; REL-22; open: the rest of GitHub issues 155 to 180 (five audits, 2026-12-04) |
+| L | REL-21, REL-22, REL-23, REL-27, REL-28, REL-29, SEC-12, DX-13, DX-16, DX-17, DX-20; open: DX-15 (half) and the rest of GitHub issues 155 to 180 (five audits, 2026-12-04) |
 
 Critical path: SEC-1 → SEC-2 → SEC-4 → REL-1 → REL-3 → REL-5 → INT-1 →
 INT-2 → DX-1 → DX-3 → DOC-1 → REL-11. BRIEF-1 runs beside INT-1.
@@ -2068,3 +2068,73 @@ their issues.
   `tests/test_byok.py` and `tests/test_run_safety.py`.
 - **Not done.** The "Next" hint for a bad turns file in `cli/run_cli.py` still names `--agent`. `run` and
   `doctor` do not report an unreadable `credentials.toml`.
+
+### REL-29 `contexer verify "<goal>"` does not say PASS when no model drafted the checks
+- **Type.** Reliability. **Priority.** P1. **Effort.** S.
+- **Problem.** With no model, or one that did not answer, `verify GOAL` fell back to checks from fixed rules,
+  asked no approval, and passed on "the page loads without errors": "PASS: 1 verified", exit 0, for a goal the
+  page did not meet.
+- **Built 2026-12-05.** `gate/decision.py: goal_not_proven`; `cli/gate_cli.py: goal_not_tested`, applied in
+  `run_verification` to the text, `result.json` and `--json`. It also applies `Contract.nothing_tests_the_goal`
+  (issue 183) in `verify GOAL`, where that draft is not saved. Tests in `tests/test_gate_decision.py`,
+  `tests/test_verify_cli.py`, `tests/test_hollow_checks.py`.
+- **Not done.** A rules draft with a real check for quoted text is also needs action. `contract draft` still
+  saves a weak draft.
+
+### REL-27 Approve never writes to a file other than the one it read
+- **Type.** Reliability. **Priority.** P1. **Effort.** S.
+- **Problem.** A copied contract with its original's id: `contract approve` on the copy overwrote the
+  original's approved checks; a replay ran one id twice.
+- **Built 2026-12-05.** `contract/store.py`: `approve` writes the file it loaded; a contract of the project
+  whose `id` is not its file name is a `ContractError` naming both and the fix. Tests in
+  `tests/test_contract_files.py`.
+- **Not done.** An id typed in another case on Windows is refused, not matched.
+
+### REL-28 A hand-written contract with a misspelt key, or with no checks, is not approved or passed in silence
+- **Type.** Reliability. **Priority.** P1. **Effort.** M.
+- **Problem.** Unknown keys were ignored, an empty contract could be approved, and `judged = "block"` did
+  nothing and was not read by the gate.
+- **Built 2026-12-05.** `contract/keys.py` and `contract/store.py` refuse an unknown key in a file by name;
+  `approve` refuses no criteria; `gate/decision.py` blocks an undecided criterion under `block`; `verify` and
+  `replay` read `[gate] judged`. Tests in `tests/test_contract_files.py` and `tests/test_gate_decision.py`.
+- **Not done.** `run` under `block` spends its repair rounds before saying so; the MCP server and the stop hook
+  stay advisory.
+
+### DX-16 A contract file that cannot be read is one sentence in every command
+- **Type.** Developer experience. **Priority.** P1. **Effort.** S.
+- **Problem.** Tracebacks in `contract list` and `run`, a usage box and exit 2 in `replay` and `verify`, library
+  text in `doctor`, and `test` read the contracts after a model call.
+- **Built 2026-12-05.** `contract/store.py` words the error and adds `readable()`; `cli/__init__.py` turns a
+  `ContractError` from any command into the sentence, a next step and exit 3; `contract list` lists what it can
+  read; `test` reads the contracts first. Tests in `tests/test_contract_files.py`.
+- **Not done.** `run --contract` still stops on a broken file other than the one asked for.
+
+### DX-15 A `contexer.toml` or a contract saved by Windows tools is read, or refused with a sentence
+- **Type.** Developer experience. **Priority.** P2. **Effort.** S. **Open: the `contexer.toml` half.**
+- **Problem.** A byte-order mark or UTF-16 from PowerShell gave a wrong error or a traceback.
+- **Built 2026-12-05 (contract half).** `contract/store.py` reads past a mark and refuses other encodings with
+  one sentence. Tests in `tests/test_contract_files.py`.
+
+### DX-17 A model that cannot be reached is reported as that, not as a goal to rewrite
+- **Type.** Developer experience. **Priority.** P1. **Effort.** S.
+- **Problem.** With a saved model that did not answer, `run` ended "Write the goal more concretely", `test`
+  ended "Could not test: Connection error.", and `doctor` showed a tick.
+- **Built 2026-12-05.** `llm/chat.py: model_failed` (provider, model, address, what came back, next commands),
+  used by `graph/nodes.py` and `cli/test_cli.py`. `cli/doctor_cli.py: ask_provider`: one model-list request,
+  8 s, a "Provider" line, none for `claude-code`. Tests in `tests/test_model_unreachable.py` and
+  `tests/test_doctor.py`.
+- **Not done.** A wrong OpenRouter key is not caught by doctor (its model list is public). Other ways the
+  Intent agent stops with no check still say "more concretely".
+
+### DX-20 `contexer run "<goal>"` before setup says to run setup, and drafts nobody approved do not pile up
+- **Type.** Developer experience. **Priority.** P2. **Effort.** M.
+- **Problem.** With no model, `run GOAL` started the app and a browser, saved checks from fixed rules and asked
+  for approval, never naming `contexer setup`. Every try of a goal left one more draft, and no command removed
+  a contract.
+- **Built 2026-12-05.** `cli/run_cli.py` refuses before the app starts, with the sentence `contexer test` uses.
+  Replacing an unapproved draft of the same goal was built and taken out after review: nothing in a file says
+  whether a person edited it, so a second draft is still numbered.
+  `contexer contract remove ID` in `cli/gate_cli.py`; the gate's draft message names it. Tests in
+  `tests/test_run_errors.py`, `tests/test_contract_store.py`, `tests/test_contract_files.py`.
+- **Not done.** A Contexer draft edited by hand is replaced when the same goal is drafted again. Removing a
+  contract leaves its saved intent under `.contexer/intent`.

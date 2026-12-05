@@ -58,7 +58,7 @@ from contexer.cli.run_resources import (
     run_budget,
 )
 from contexer.cli.runview import RunView
-from contexer.cli.test_cli import is_interactive
+from contexer.cli.test_cli import GET_A_MODEL, is_interactive
 from contexer.config.project import (
     CREW_AGENTS,
     ProjectConfigError,
@@ -257,6 +257,18 @@ def run(
     if cannot_keep:
         why, _, remedy = cannot_keep.partition(". ")  # the sentence that says what, then the one that says what to do
         refuse(why, remedy or "remove the limit, or set what it needs, and run again.")
+    drafting: Any = None
+    if (goal or issue is not None) and model_for_crew is None:
+        # No model for the Intent agent: the drafting model alone writes the checks, the 0.4 way. With neither,
+        # nothing can: said now, before the issue is read, the app is started or a browser opened. Such a run
+        # used to save checks from fixed rules and ask for them to be approved.
+        drafting = compiler_llm(project)
+        if drafting is None:
+            refuse(
+                "no model is configured, so nothing can draft checks from the goal",
+                f"run {GET_A_MODEL}; then run this again. Checks that are already written need no model: "
+                "`contexer run --contract ID`.",
+            )
     draft_id: str | None = None
     contract: Contract | None = None
     graph_preview: RunResult | None = None
@@ -270,7 +282,6 @@ def run(
             refuse(str(exc), "`contexer contract list` shows the contracts of this project.")
     elif goal and model_for_crew is None:
         # No model for the Intent agent: the checks are drafted the 0.4 way, and approved before the run.
-        drafting = compiler_llm(project)
         check_free_quota(console, drafting, agent, yes)
         from_issue = ISSUE_ORIGIN.format(number=issue) if issue is not None else ""
         contract, graph_preview, graph_analyzer = _draft(console, project, store, goal, url, drafting, draft_id, from_issue)

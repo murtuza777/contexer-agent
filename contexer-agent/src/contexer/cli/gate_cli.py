@@ -21,17 +21,24 @@ from rich.markup import escape
 from contexer.appserver import AppStartError, RunningApp, open_app
 from contexer.cli import term
 from contexer.contract import Contract, ContractError, ContractStore
-from contexer.contract.models import INSTEAD_OF_A_RUN, UNCHECKED_HEADING, UNOBSERVABLE_HEADING, unobservable_parts
+from contexer.contract.models import (
+    INSTEAD_OF_A_RUN,
+    UNCHECKED_HEADING,
+    UNOBSERVABLE_HEADING,
+    cannot_observe,
+    unobservable_parts,
+)
 from contexer.evidence import RunDir, write_evidence
 from contexer.evidence.report import result_json
 from contexer.gate import GateDecision, RunResult
+from contexer.gate.decision import goal_not_proven
 from contexer.gate.session import VerificationSession
 from contexer.integrations.replay import probe as probe_access
 from contexer.llm.base import LLMProvider
 from contexer.verification.access import AccessReport
 from contexer.verification.runner import CheckRunner
 from contexer.verification.verifier import Verifier
-from contexer.workflow.criteria import GoalAnalyzer
+from contexer.workflow.criteria import NO_DRAFTING_MODEL, GoalAnalyzer
 
 contract_app = typer.Typer(help="Create, review and approve acceptance contracts.", no_args_is_help=True)
 
@@ -40,6 +47,27 @@ _METHODS = {"assertion": "[dim]proven[/]", "judgment": "[yellow]LLM-judged[/]", 
 
 DirOption = typer.Option(Path("."), "--dir", "-d", help="Project directory.", file_okay=False)
 UrlOption = typer.Option(None, "--url", "-u", help="Use an app you already run instead of starting one.")
+JudgedOption = typer.Option(
+    None,
+    "--judged",
+    help="Criteria with no check: advisory, or block (they then stop the gate). Default: \\[gate] judged in contexer.toml, else advisory.",
+)
+
+
+def judged_policy(project_dir: Path, flag: str | None) -> str:
+    """What a criterion with no check does to the gate: ``--judged``, else ``[gate] judged`` in contexer.toml, else advisory.
+
+    ``verify`` and ``replay`` took the flag only, so the setting the README shows under ``[gate]`` reached
+    ``run`` and never the gate. A contexer.toml that cannot be read is said by the command when it opens the app.
+    """
+    if flag:
+        return flag
+    from contexer.config.project import ProjectConfigError, load_project_config
+
+    try:
+        return load_project_config(project_dir).gate.judged
+    except ProjectConfigError:
+        return "advisory"
 
 
 def register(app: typer.Typer) -> None:
@@ -84,7 +112,7 @@ def verify(
     all_contracts: bool = typer.Option(False, "--all", "-a", help="Verify every contract in the project."),
     project_dir: Path = DirOption,
     url: str | None = UrlOption,
-    judged: str = typer.Option("advisory", "--judged", help="LLM-judged criteria: advisory or block."),
+    judged: str | None = JudgedOption,
     trace: str = typer.Option("off", "--trace", help="Playwright traces: off, on-failure or on."),
     json_output: bool = typer.Option(False, "--json", help="Print result.json to stdout."),
     open_report: bool = typer.Option(False, "--open", help="Open the HTML report when done."),
@@ -96,10 +124,11 @@ def verify(
     """Prove the running app against contracts; exit 0 pass, 1 fail, 2 needs action, 3 error."""
     if not goal and not contract and not all_contracts:
         raise typer.BadParameter("give a GOAL, --contract ID, or --all")
-    if judged not in ("advisory", "block"):
+    if judged not in (None, "advisory", "block"):
         raise typer.BadParameter("--judged must be 'advisory' or 'block'")
     if trace not in ("off", "on", "on-failure"):
         raise typer.BadParameter("--trace must be 'off', 'on' or 'on-failure'")
+    judged = judged_policy(project_dir, judged)
     console = Console(stderr=json_output)
     result = asyncio.run(
         run_verification(
@@ -121,7 +150,7 @@ def verify(
 def replay(
     project_dir: Path = DirOption,
     url: str | None = UrlOption,
-    judged: str = typer.Option("advisory", "--judged", help="LLM-judged criteria: advisory or block."),
+    judged: str | None = JudgedOption,
     trace: str = typer.Option("on-failure", "--trace", help="Playwright traces: off, on-failure or on."),
     json_output: bool = typer.Option(False, "--json", help="Print result.json to stdout."),
     open_report: bool = typer.Option(False, "--open", help="Open the HTML report when done."),
@@ -240,22 +269,30 @@ async def run_verification(
             term.fields(console, [("App", f"{escape(app.url)} [dim]({app.kind})[/]")])
             with console.status("[dim]Loading the app...[/dim]"):
                 await session.observe(app)
+            not_tested: str | None = None
             if goal:
                 analyzer = GoalAnalyzer(llm_provider=llm or compiler_llm(project))
                 with console.status("[dim]Compiling the goal into executable checks...[/dim]"):
                     drafted = await session.compile(goal, analyzer, store.unique_id(goal), app.repo_context)
-                path = store.save(drafted)
-                term.fields(console, [("Draft", escape(term.path(path)))])
+                not_tested = goal_not_tested(drafted, analyzer.last_error)
                 print_drafted_by(console, analyzer)
-                warn_if_weak_draft(console, drafted, analyzer.last_error)
-                contracts = [drafted, *contracts]
-            with console.status(f"[dim]Running {sum(len(c.criteria) for c in contracts)} checks in Chromium...[/dim]"):
-                result = await session.verify(
-                    app,
-                    contracts,
-                    require_approval=not goal,
-                    judged_policy=judged,  # type: ignore[arg-type]
-                )
+                if not drafted.nothing_tests_the_goal():  # such a draft is not written, as `contract draft` writes none
+                    path = store.save(drafted)
+                    term.fields(console, [("Draft", escape(term.path(path)))])
+                    warn_if_weak_draft(console, drafted, analyzer.last_error)
+                    contracts = [drafted, *(c for c in contracts if c.id != drafted.id)]  # not the draft it replaced
+            if not_tested and not contracts:
+                result = session.result(app, [], GateDecision(outcome="needs_action", reasons=[not_tested]), require_approval=False)
+            else:
+                with console.status(f"[dim]Running {sum(len(c.criteria) for c in contracts)} checks in Chromium...[/dim]"):
+                    result = await session.verify(
+                        app,
+                        contracts,
+                        require_approval=not goal,
+                        judged_policy=judged,  # type: ignore[arg-type]
+                    )
+                if not_tested:  # the page loading clean is not this goal proven: never a pass, in the text and in --json
+                    result.decision = goal_not_proven(result.decision, not_tested)
             if probe:
                 with console.status("[dim]Asking the app's API as a signed-out visitor...[/dim]"):
                     access = await probe_access(session, app, contracts)
@@ -282,13 +319,15 @@ def _render_access(console: Console, access: AccessReport) -> None:
 
 
 def _resolve_contracts(store: ContractStore, refs: list[str], all_contracts: bool) -> list[Contract]:
-    try:
-        contracts = [store.load(ref) for ref in refs]
-        if all_contracts:
-            known = {c.id for c in contracts}
-            contracts.extend(c for c in store.list() if c.id not in known)
-    except ContractError as exc:
-        raise typer.BadParameter(str(exc)) from exc
+    """The contracts to verify. One that cannot be read ends the command (``cli/__init__.py`` says why, exit 3).
+
+    It used to be raised as a bad parameter: a usage box and exit 2, which a gate reads as "needs action",
+    for a file that was cut off.
+    """
+    contracts = [store.load(ref) for ref in refs]
+    if all_contracts:
+        known = {c.id for c in contracts}
+        contracts.extend(c for c in store.list() if c.id not in known)
     return contracts
 
 
@@ -363,6 +402,36 @@ def print_drafted_by(console: Console, analyzer: GoalAnalyzer) -> None:
         console.print(f"[dim]Drafted by {escape(served)}[/]")
 
 
+def _rate_limited(reason: str | None) -> bool:
+    return bool(reason) and ("rate limit" in str(reason).lower() or "429" in str(reason) or "free-models-per-day" in str(reason))
+
+
+def goal_not_tested(contract: Contract, why: str | None) -> str | None:
+    """Why a pass of ``contract``, just drafted from a goal, would say nothing about the goal. None when its checks test it.
+
+    Two rules meet here, and each ends with the next command. No model drafted the checks (``source`` is
+    ``rules``; ``why`` is the analyzer's ``last_error``): the one check that gates is that the page loads,
+    whatever the goal. Or a model did and nothing in the app shows what the goal asks
+    (``Contract.nothing_tests_the_goal``): what is left is the same page load.
+    """
+    if contract.nothing_tests_the_goal():
+        return cannot_observe(contract.unobservable_lines(), "No contract was saved.")
+    if contract.source != "rules":
+        return None
+    if why == NO_DRAFTING_MODEL:
+        because, then = f": {why}", "`contexer setup` to choose a model, then run this again"
+    elif _rate_limited(why):
+        because, then = f" ({str(why).rstrip('.')})", "run this again when the model's limit has reset"
+    elif why:
+        because, then = f" ({why.rstrip('.')})", "`contexer doctor` to see whether the model answers, then run this again"
+    else:
+        because, then = ": the model returned none that can be run", "run this again, or choose a stronger model with `contexer setup`"
+    return (
+        f"[{contract.id}] no model drafted checks for this goal{because}. What ran came from fixed rules and "
+        f"does not prove the goal. Next: {then}."
+    )
+
+
 def warn_if_weak_draft(console: Console, contract: Contract, reason: str | None = None) -> None:
     """Say loudly when a draft did not come from the model, and why, before anyone approves it."""
     if contract.source != "rules":
@@ -376,6 +445,16 @@ def warn_if_weak_draft(console: Console, contract: Contract, reason: str | None 
         hint = "The model is rate-limited. Retry in a minute"
     console.print()
     term.note(console, "warn", "[bold yellow]Weak draft[/]")
+    if reason == NO_DRAFTING_MODEL:  # there was no model to return anything, and a stronger one is not what is missing
+        console.print(
+            f"  No model is configured, so this draft was built from simple rules and only has {executable} "
+            "executable check(s): far too few to define done."
+        )
+        console.print(
+            "  Run `contexer setup` to choose a model (or set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY), "
+            "or edit the contract file and add checks before approving it."
+        )
+        return
     console.print(
         "  The model did not return usable checks, so this draft was built from simple rules and only "
         f"has {executable} executable check(s): far too few to define done."
@@ -461,7 +540,8 @@ def render_decision(console: Console, result: RunResult) -> None:
     if len(d.reasons) > 6:
         console.print(f"  [dim]… {len(d.reasons) - 6} more in the report[/]")
     rows: list[tuple[str, str]] = []
-    drafts = [o.contract.id for o in result.contracts if o.contract.status != "approved"]
+    # Checks from fixed rules are not offered for approval as they are: the reason above says what to do first.
+    drafts = [o.contract.id for o in result.contracts if o.contract.status != "approved" and o.contract.source != "rules"]
     if drafts and not result.require_approval:
         rows.append(("Approve", f"contexer contract approve {escape(drafts[0])}"))
     if result.run_dir:
@@ -500,8 +580,9 @@ def print_checklist(console: Console, contract: Contract, *, steps: bool = True)
 def contract_list(project_dir: Path = DirOption) -> None:
     """List the project's contracts and their approval status."""
     console = Console()
-    contracts = ContractStore(project_dir).list()
-    if not contracts:
+    # The ones that can be read are still listed: this is the command a person runs to see what is wrong.
+    contracts, unreadable = ContractStore(project_dir).readable()
+    if not contracts and not unreadable:
         console.print("[dim]No contracts yet. Create one with:[/] contexer contract draft \"<goal>\"")
         return
     colors = {"approved": "dim", "draft": "yellow", "modified": "red"}
@@ -511,6 +592,10 @@ def contract_list(project_dir: Path = DirOption) -> None:
             f"[{colors[c.status]}]{c.status:<9}[/] [bold]{escape(c.id)}[/] "
             f"[dim]{checks}/{len(c.criteria)} executable ·[/] {escape(c.goal.splitlines()[0] if c.goal else '')}"
         )
+    for problem in unreadable:
+        term.note(Console(stderr=True), "fail", escape(str(problem)))
+    if unreadable:
+        raise typer.Exit(code=3)
 
 
 @contract_app.command("show")
@@ -526,6 +611,43 @@ def contract_show(contract_id: str, project_dir: Path = DirOption) -> None:
         rows.append(("Approved", f"by {escape(a.by)} at {escape(a.at)} [dim]· sha256 {a.sha256[:12]}[/]"))
     term.fields(console, rows, indent=0)
     print_checklist(console, contract)
+
+
+@contract_app.command("remove")
+def contract_remove(
+    contract_id: str,
+    project_dir: Path = DirOption,
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask before removing a contract that was approved."),
+) -> None:
+    """Remove a contract. A draft is removed at once; a contract that was approved is asked about first."""
+    from contexer.cli.test_cli import is_interactive
+
+    console = Console()
+    store = ContractStore(project_dir)
+    try:
+        path = store.contract_file(contract_id)  # an id of this project; never a path
+    except ContractError as exc:
+        Console(stderr=True).print(f"[red]✗[/] {escape(str(exc))}")
+        raise typer.Exit(code=3) from exc
+    try:
+        contract = store.load(contract_id)
+        # What is lost with it, said before the question. A draft guards nothing yet.
+        was = {"draft": "", "approved": "is approved", "modified": "was approved and has changed since"}[contract.status]
+        count = f"{len(contract.criteria)} check{'' if len(contract.criteria) == 1 else 's'}"
+        losing = f"{contract_id} {was} ({count}): removing it takes that out of every replay." if was else ""
+    except ContractError as exc:
+        losing = f"{contract_id} cannot be read, so whether it was approved is not known: {exc}."
+    if losing and not yes:
+        console.print(escape(losing))
+        if not is_interactive():
+            term.note(console, "warn", "Nothing was removed: nobody is at the terminal to confirm. Pass --yes to remove it.")
+            raise typer.Exit(code=2)
+        if not typer.confirm("Remove it?", default=False):
+            console.print("Nothing was removed.")
+            return
+    store.remove(contract_id)
+    console.print(f"{term.mark('pass')} Removed [bold]{escape(contract_id)}[/] [dim]({escape(str(path))})[/]")
+    console.print("[dim]If the file was committed, commit its removal too, or the gate still replays it.[/]")
 
 
 @contract_app.command("approve")

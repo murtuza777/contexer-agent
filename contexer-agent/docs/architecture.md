@@ -182,22 +182,13 @@ there only because `langchain-anthropic` needs it.
   (approved, but the content changed since). A modified contract never runs
   as approved.
 - **Ids**: `slugify` keeps up to 6 words without stop words (`"contract"` if
-  none); `ContractStore.unique_id` appends `-2`, `-3`.
-- **Approver**: `--by`, else `git config user.name`, else `USER`/`USERNAME`,
-  else `unknown`. The issue flow records the approving GitHub login.
-
-### Verdicts and outcomes
-
-| Verdict (per check) | Rule (`verification/models.py`) |
-| --- | --- |
-| `verified` | The check passed |
-| `unverified` | A step could not act (`blocked`) or a step failed: nothing was decided |
-| `refuted` | The steps ran and an expectation was observed to fail |
-
-Each verdict carries its method: `proven` (`method == "assertion"`, executed
-in the browser), `LLM-judged` (`judgment`) or `heuristic` (keyword matching,
-confidence capped at 0.6). Only proven verdicts gate, plus judged ones when
-`[gate] judged = "block"`.
+  none); `ContractStore.unique_id` appends `-2`, `-3`. A second draft of one goal is numbered, never
+  written over the first. Only proven verdicts gate, plus judged ones when
+`[gate] judged = "block"`. No command gives the verifier a model today, so a
+criterion with no check is always `heuristic`: advice by default, and under
+`block` undecided, which ends the gate "needs action" (exit 2) and names the
+criterion. `verify` and `replay` take the policy from `--judged`, then from
+`[gate] judged`.
 
 Gate outcome (`gate/decision.py`), most severe wins: `error` (the app or a
 step of Contexer failed) > `fail` (a gating check refuted) > `needs_action`
@@ -484,7 +475,13 @@ and a drafted check that names data the project lacks is sent back once.
 - **Fallback**: with no usable reply, simple rules produce a draft
   (`source = "rules"`): a runtime check, keyword criteria and visible-text
   checks for quoted text. `--yes` never approves such a draft, and the CLI
-  shows it as a "Weak draft".
+  shows it as a "Weak draft". `contexer verify "GOAL"` does not end as a pass
+  on one: its result is needs action (exit 2) with the reason "no model
+  drafted checks for this goal" and the next command, in the text and in
+  `--json` (`cli/gate_cli.py: goal_not_tested`, `gate/decision.py:
+  goal_not_proven`). The same holds when a model drafted and nothing is left
+  that tests the goal (`Contract.nothing_tests_the_goal`); that draft is not
+  saved.
 - **Parsing** (`llm/structured.py`): strip `<think>` blocks, try the first
   fenced block, then the whole text, then every `{` with `raw_decode`,
   preferring objects with the expected key. Invalid checks are dropped.
@@ -2219,9 +2216,19 @@ lines: what happened and why, `Next:` with the next step, and `Exit code
 N.` With `--json` it goes to stderr.
 
 `contexer doctor` checks Python, Chromium (launching it), git, Node, saved
-settings, the drafting model, coding agents, OpenRouter's free requests, the
-GitHub token, how the project starts, its contracts and its sign-in secrets,
-and prints the fix under each problem.
+settings, the drafting model, whether its provider answers, coding agents,
+OpenRouter's free requests, the GitHub token, how the project starts, its
+contracts and its sign-in secrets, and prints the fix under each problem. The
+provider is asked once for its model list (`ask_provider`, the request
+`contexer models` makes, with an 8 second wait); the model's record is read
+from that answer, and a provider that cannot be reached or refuses the key is
+a warning. The `claude-code` provider has no address and is not asked.
+
+When a call to Contexer's own model fails, the reason names the model, its
+provider and its address and gives the next commands (`llm/chat.py:
+model_failed`): a run that could draft no check for that reason does not say
+the goal should be rewritten, and `contexer test` does not end on the
+provider's bare error.
 
 ## 16. Configuration reference
 
@@ -2241,7 +2248,7 @@ and prints the fix under each problem.
 | `[auth] url` | `/` | Where sign-in starts |
 | `[auth] steps`, `expect` | — | Sign-in steps and proof, in the check language |
 | `[compiler] provider`, `model` | from setup / keys | Drafting model; any catalog id |
-| `[gate] judged` | `advisory` | `block` makes LLM-judged refutations gate |
+| `[gate] judged` | `advisory` | `block`: a criterion with no check stops the gate (needs action) instead of being advice; read by `run`, `verify` and `replay` |
 | `[agent] name` | `claude-code` | `claude-code`, `codex`, `opencode`, `scripted` |
 | `[agent] model` | agent default | Agent model (`provider/model` for OpenCode) |
 | `[agent] max_repair_rounds` | 2 | Repair rounds after the first attempt |

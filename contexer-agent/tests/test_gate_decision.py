@@ -3,6 +3,7 @@
 
 from contexer.contract import Contract
 from contexer.gate import ContractOutcome, decide
+from contexer.gate.decision import goal_not_proven
 from contexer.verification.checks import CheckResult
 from contexer.verification.models import AcceptanceCriterion, CriterionResult, VerificationResult
 
@@ -56,6 +57,17 @@ def test_judged_results_are_advisory_by_default() -> None:
     assert decide([outcome], judged_policy="block").outcome == "fail"
 
 
+def test_under_block_a_criterion_that_nothing_decided_does_not_pass() -> None:
+    """With no model a criterion with no check is matched against keywords. That decides nothing, so `block` blocks it."""
+    outcome = _outcome([_result("a", True), _result("b", True, method="heuristic")])
+    assert decide([outcome]).outcome == "pass" and decide([outcome]).advisory == 1  # advice, as before
+
+    blocked = decide([outcome], judged_policy="block")
+    assert blocked.outcome == "needs_action" and blocked.exit_code == 2
+    assert (blocked.verified, blocked.unverified, blocked.advisory) == (1, 1, 0)
+    assert blocked.reasons[0].startswith("[c/b] has no check")
+
+
 def test_contract_with_only_judged_criteria_proves_nothing() -> None:
     decision = decide([_outcome([_result("a", True, method="judgment")])])
     assert decision.outcome == "needs_action"
@@ -79,3 +91,26 @@ def test_app_error_and_contract_errors_are_errors() -> None:
     assert decide([], app_error="unreachable").outcome == "error"
     assert decide([_outcome([], error="boom")]).exit_code == 3
     assert decide([]).outcome == "needs_action"
+
+
+# -- a goal just compiled into checks no model drafted (REL-29) ----------------------------------------
+
+
+def test_a_goal_nothing_tested_is_never_a_pass_and_says_why_first() -> None:
+    passed = decide([_outcome([_result("crit-runtime", True)], approved=False)], require_approval=False)
+    assert passed.outcome == "pass"  # as it was: the page loaded without errors
+
+    decision = goal_not_proven(passed, "[c] no model drafted checks for this goal")
+
+    assert decision.outcome == "needs_action" and decision.exit_code == 2
+    assert decision.reasons == ["[c] no model drafted checks for this goal"]
+    assert decision.verified == 1  # what was seen is still counted: the page did load clean
+
+
+def test_a_goal_nothing_tested_keeps_a_worse_outcome_and_its_reasons() -> None:
+    failed = decide([_outcome([_result("crit-runtime", False)], approved=False)], require_approval=False)
+
+    decision = goal_not_proven(failed, "no model drafted checks")
+
+    assert decision.outcome == "fail" and decision.exit_code == 1
+    assert decision.reasons[0] == "no model drafted checks" and len(decision.reasons) == 2

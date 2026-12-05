@@ -137,6 +137,19 @@ changes: `y` approves, `n` does not, `e` opens the checks in your editor, and a
 sentence says what to change. Without a terminal (a pipe, CI) nothing is
 approved; `--yes` approves without a reading and records that.
 
+A contract is a JSON file you can also write or copy by hand
+(`.contexer/contracts/<id>.json`). Three rules keep a slip of the hand from
+becoming a check that tests nothing:
+
+- Its `"id"` is its file name. A copy of `todo-basics.json` named
+  `heading.json` is refused until it says `"id": "heading"`.
+- A key Contexer does not read is an error that names the key and the one
+  you probably meant (`"chek"` for `"check"`), not a key that is skipped.
+- A contract with no criteria cannot be approved.
+
+A file that cannot be read (cut off, in UTF-16, an unknown `action`) is one
+sentence with the place in the file, in every command, and exit code 3.
+
 ## Hand it over as a pull request
 
 ```bash

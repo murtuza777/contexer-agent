@@ -2,8 +2,59 @@
 
 ## Unreleased
 
+From two audits of 2026-12-04: a newcomer's first hour, and mistakes in a project's own files.
+
+### Added
+
+- **`contexer contract remove ID` deletes a contract, and the gate says a draft can be removed.** Every goal
+  tried once left a draft, and each draft kept `replay` and `verify --all` at "needs action" with no command
+  to remove it. A draft is removed at once; a contract that was approved, or one that cannot be read, is
+  asked about first, and `--yes` does not ask (`DX-20`).
+
 ### Fixed
 
+- **`contexer verify "<goal>"` no longer says PASS when no model drafted the checks.** With no model, or one
+  that did not answer, the goal fell back to checks from fixed rules, where the only one that gates is "the
+  page loads without errors": a shopping cart on a page that says "Hello" read "PASS: 1 verified", exit 0. It
+  now ends as needs action (exit 2), in the text and in `--json`, with why and the next command. The same
+  holds when a model drafted and nothing is left that tests the goal, and that draft is not saved.
+  `verify --contract` and `replay` are unchanged (`REL-29`).
+- **Approving a contract never writes to another contract's file, and a copy that kept its original's id is
+  refused.** A contract made by copying `todo-basics.json` to `heading.json` kept `"id": "todo-basics"`.
+  `contexer contract approve heading` then said "Approved todo-basics" and replaced `todo-basics.json`: its
+  seven approved checks were gone and the copy was still a draft. A contract in `.contexer/contracts` whose
+  id is not its file name is now an error that names the file, the id and what to write, and `approve` writes
+  the file it read (`REL-27`).
+- **A misspelt key in a hand-written contract is an error, an empty contract is not approved, and
+  `judged = "block"` now blocks.** `"criterias"` gave a contract with no checks that `contract approve`
+  approved; `"chek"` turned a criterion into advice, so a replay said PASS; `"maxx"` turned "exactly 1" into
+  "at least 1". A contract read from a file is now compared with what Contexer reads, and a key nothing reads
+  is refused by name with the key it was probably meant to be. What a model drafts is read as before. A key that
+  begins with `_`, `$` or `//` is a note and is read past, and a file from a newer Contexer is said to be that. Under
+  `[gate] judged = "block"` (or `--judged block`) a criterion with no check ends the gate "needs action";
+  before, the setting changed nothing. `verify` and `replay` now read the setting from `contexer.toml`
+  (`REL-28`).
+- **A contract file that cannot be read is one sentence in every command, with exit code 3.** A contract cut
+  off in the middle, or with `"action": "tap"`, ended `contexer contract list` and `contexer run` in a
+  traceback, gave `replay` and `verify` a usage box and exit 2, and put a validation library's text in
+  `doctor`. Now each command says which file, where in it (`criterion 1 (add-shows-task), step 2, action`),
+  what is there and what can be, then what to do next. For `replay` and `verify` that is a change of exit
+  code, from 2 to 3. `contract list` still lists the contracts it can
+  read, and `contexer test` reads them before a model is built (`DX-16`).
+- **A contract saved by a Windows tool is read, or refused with a sentence.** Windows PowerShell 5.1's `>`
+  writes a byte-order mark, or UTF-16. With the mark a contract was "Unexpected UTF-8 BOM"; in UTF-16,
+  `doctor`, `replay` and `contract list` ended in a traceback. The mark is now read past, and any other
+  encoding is one sentence that names the file and says to save it as UTF-8. The same for `contexer.toml` is
+  not built yet (`DX-15`).
+- **A model that cannot be reached is reported as that.** With a saved model that did not answer, a run ended
+  "write the goal more concretely", `contexer test` ended "Could not test: Connection error." and
+  `contexer doctor` showed a tick. The run and the test now name the model, its provider and its address and
+  give the next commands, and doctor asks the provider once, waits at most 8 seconds, and warns when it
+  cannot be reached or refuses the key (`DX-17`).
+- **`contexer run "<goal>"` before setup says to run `contexer setup`.** Such a run used to start the app, save checks from fixed rules and ask for them to be approved; it
+  now stops first with what `contexer test` says. A second draft of one goal is still numbered (`-2`), never
+  written over the first, because nothing in a file says whether a person has edited it; remove one you do
+  not want with `contexer contract remove` (`DX-20`).
 - **An address in the dev server's log is no longer taken for the app.** Contexer read every localhost
   address the dev server printed as a place the app might be, so a line such as
   `[proxy] /api -> http://localhost:8000`, or an API or database tool started beside the app, answered
@@ -15,6 +66,7 @@
   itself an API or a backend is still found, as the last resort; and the run says which address it uses.
   On Linux and macOS a time limit also ends a process that handles SIGTERM after its shell has exited
   (`REL-22`, `REL-23`).
+
 
 ## 0.9.1 — 2026-12-05
 

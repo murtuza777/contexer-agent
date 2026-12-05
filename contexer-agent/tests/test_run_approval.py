@@ -123,6 +123,8 @@ def test_y_on_a_pipe_with_no_terminal_does_not_approve(project: Path, tmp_path: 
     assert "not a terminal" in out and "contexer contract approve" in out and "--yes" in out
 
 
+
+
 @pytest.mark.parametrize("typed", ["\n", "x\nn\n", "1\nn\n", "yy\nn\n"])
 def test_an_empty_line_or_a_stray_key_does_not_approve_and_is_not_a_correction(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, terminal: None, typed: str
