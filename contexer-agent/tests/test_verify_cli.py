@@ -142,7 +142,8 @@ def test_a_rate_limited_draft_says_why_and_is_never_auto_approved(
     from contexer.llm.base import LLMRateLimitError
 
     monkeypatch.setattr(run_cli, "compiler_llm", lambda *_: fake_llm(LLMRateLimitError(FREE_TIER_429)))
-    result = _invoke("run", "Users can archive all tasks", "--dir", str(todo_app), "--yes")
+    # The agent is named: a CONTEXER_AGENT left by an earlier test on the worker would otherwise choose one.
+    result = _invoke("run", "Users can archive all tasks", "--dir", str(todo_app), "--yes", "--agent", "claude-code")
 
     assert result.exit_code == 2, result.output
     out = " ".join(result.output.split())
