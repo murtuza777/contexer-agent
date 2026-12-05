@@ -54,6 +54,20 @@ class OpenCodeSessionStatus(BaseModel):
     message: str | None = None
 
 
+class OpenCodePermission(BaseModel):
+    """A question the server is waiting on: may a tool call do this? (`GET /permission`, opencode 1.4.3.)"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    sessionID: str
+    # What is asked for (`external_directory`, `doom_loop`, `bash`, ...) and the patterns it is asked for.
+    permission: str = ""
+    patterns: list[str] = Field(default_factory=list)
+    # What the tool said about the call: for `external_directory`, `filepath` and `parentDir`.
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
 class OpenCodeDiffItem(BaseModel):
     """Diff entry for a single modified/created/deleted file."""
 

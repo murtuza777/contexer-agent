@@ -221,8 +221,9 @@ def test_the_deny_rule_is_added_to_a_config_the_user_already_passes(monkeypatch)
     mine = {"theme": "dark", "permission": {"bash": "ask", "edit": "allow"}}
     monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", json.dumps(mine))
     merged = json.loads(opencode_env()["OPENCODE_CONFIG_CONTENT"])
-    # "ask" is still the rule for every command; the denials for the secret files follow it (SEC-11).
-    assert merged["theme"] == "dark" and merged["permission"]["bash"]["*"] == "ask"
+    # Their rule for every command is kept in its place, as a deny: nobody can answer an "ask" during a run
+    # (tests/test_opencode_permissions.py). The denials for the secret files follow it (SEC-11).
+    assert merged["theme"] == "dark" and merged["permission"]["bash"]["*"] == "deny"
     assert list(merged["permission"]["bash"])[0] == "*"
     assert merged["permission"]["edit"][PROTECTED_EDIT_PATTERNS[0]] == "deny"
     # Something that is not JSON is the user's mistake to see: it is passed on untouched.
@@ -255,7 +256,7 @@ def test_opencode_is_started_with_rules_that_refuse_the_secret_files(monkeypatch
     mine = {"permission": {"bash": "ask", "read": {"*.env": "allow", "*": "allow"}}}
     monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", json.dumps(mine))
     merged = json.loads(opencode_env()["OPENCODE_CONFIG_CONTENT"])["permission"]
-    assert list(merged["bash"])[0] == "*" and merged["bash"]["*"] == "ask" and merged["bash"]["* .env"] == "deny"
+    assert list(merged["bash"])[0] == "*" and merged["bash"]["*"] == "deny" and merged["bash"]["* .env"] == "deny"
     assert list(merged["read"])[0] == "*" and merged["read"]["*.env"] == "deny"
 
 

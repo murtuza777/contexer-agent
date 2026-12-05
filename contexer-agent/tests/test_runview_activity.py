@@ -211,6 +211,22 @@ def test_without_a_terminal_the_silence_is_a_line_and_the_calls_stay_out_of_the_
     assert f"no answer from {MODEL} for 30s" in text and "Read src/app.js" not in text
 
 
+def test_what_the_run_did_to_the_turn_is_a_line_that_stays() -> None:
+    said = "OpenCode asked to use C:\\ outside the project: refused"
+    view, console = _view()
+    _start(view)
+    _send(view, "agent", "glob **/notes.txt", at=3, tool="glob", target="**/notes.txt", running=True)
+    _send(view, "agent-notice", said, at=5)
+    assert f"  ! {said}" in console.export_text().splitlines()  # with the mark of a warning: the agent tried to leave the project
+    assert "  › Find **/notes.txt" in _block(view, 6.0)  # and the call it is inside is still the one shown
+
+    out = io.StringIO()
+    plain = RunView(term.plain_console(out))
+    _start(plain)
+    _send(plain, "agent-notice", said, at=5)
+    assert f"  warning: {said}" in out.getvalue().splitlines()
+
+
 def test_the_clocks_of_a_resumed_run_keep_moving(monkeypatch: pytest.MonkeyPatch) -> None:
     clock = [1000.0]
     monkeypatch.setattr(runview, "time", SimpleNamespace(monotonic=lambda: clock[0]))

@@ -11,6 +11,7 @@ events, so the view, ``--json`` and ``trace.jsonl`` hold the same facts:
 * ``agent-says``: one line of what the agent said.
 * ``agent-usage``: only the counts changed.
 * ``agent-note``: a line for a log (the agent's session id).
+* ``agent-notice``: something done to the turn that a person should see (a permission that was refused).
 * ``agent-quiet``: the agent has sent nothing for a while, with ``model`` and ``seconds``.
 
 ``files``, ``tokens`` and ``cost_usd`` ride on any of the first five when the agent's stream has them.
@@ -85,7 +86,7 @@ class TurnEvents:
             if counts:
                 self.ctx.detail("agent-usage", **counts)
         elif progress.text:
-            self.ctx.event("agent-note", progress.text)
+            self.ctx.event("agent-notice" if progress.kind == "notice" else "agent-note", progress.text)
 
     async def say_when_quiet(self) -> None:
         """Runs beside the turn, and is cancelled when the turn ends."""

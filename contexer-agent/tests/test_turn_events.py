@@ -45,6 +45,7 @@ class _Talks(RecordingAgent):
     async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> Any:
         watcher = kwargs["on_progress"]
         tell(watcher, Progress("note", "OpenCode session ses_1 working"))
+        tell(watcher, Progress("notice", "OpenCode asked to use C:\\ outside the project: refused"))
         tell(watcher, Progress("busy", "Thinking"))
         tell(watcher, Progress("message", f"I'll fix the count.\n\nThen I run the tests with {KEY}. " + "And more. " * 60))
         tell(watcher, Progress("tool", "edit app.js", tool="edit", target="app.js", running=True, files=1))
@@ -70,8 +71,9 @@ async def test_a_turn_tells_a_watcher_what_the_agent_does_says_and_uses(project:
     assert next(e for e in seen if e.kind == "attempt-start").data["model"] == "azure/gpt-5.4"
     turn = [e for e in seen if e.kind.startswith("agent")]
     assert [e.kind for e in turn if e.kind != "agent-quiet"] == [
-        "agent-note", "agent-busy", "agent-says", "agent", "agent-idle", "agent-usage", "agent", "agent", "agent-done",
+        "agent-note", "agent-notice", "agent-busy", "agent-says", "agent", "agent-idle", "agent-usage", "agent", "agent", "agent-done",
     ]  # fmt: skip
+    assert ("agent-notice", "OpenCode asked to use C:\\ outside the project: refused") in words  # a line for a log too
     edit, command, written = (e for e in turn if e.kind == "agent")
     assert edit.message == "edit app.js" and edit.data == {"tool": "edit", "target": "app.js", "running": True, "files": 1}
     assert command.data["target"] == "npm test"

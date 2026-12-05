@@ -1141,11 +1141,55 @@ where it can tell a silent model from an agent at work:
   silence (`no answer from <model> for 2m 10s`) and `turn_timeout` ends the
   turn.
 
+**Nothing OpenCode asks a person may wait for an answer**
+(`opencode_agent.py: _for_a_run`, `_ToolWatch._refuse_what_is_asked`).
+OpenCode can stop a tool call and ask whether it may go on, and the
+server waits for the answer for as long as the turn lasts. Seen on
+2026-12-05 on OpenCode 1.4.3: a model searched from the root of the drive
+(`glob` with the path `/`), the server asked for `external_directory` with
+the pattern `C:\*`, and the turn hung until Contexer's time limit. Three
+layers:
+
+1. *The configuration the server is started with.* What 1.4.3 asks about
+   by default is refused (`agent/agent.ts`): `external_directory` and
+   `doom_loop` become `deny`, and `read` denies `*.env.*` (OpenCode's code
+   asks before it reads an env file; its documentation says it denies) and
+   still allows `*.env.example`. `question`, the tool with which the model
+   asks the person something, is always `deny`: `opencode serve` offers
+   it, and its answer would not come either. In the person's own
+   `OPENCODE_CONFIG_CONTENT` every `ask` becomes `deny` for the run, at any
+   level: one word for all permissions, a permission's word, a rule by
+   pattern, and an agent's own `permission`. What they allow or deny stays:
+   `external_directory: "allow"` is kept, rules such as
+   `{"~/shared/**": "allow"}` get `"*": "deny"` in front of them, and a
+   rule of theirs for `*` leaves none of OpenCode's defaults to refuse.
+2. *While a turn runs*, the watcher lists the session's pending requests
+   at every look (`GET /permission?directory=`, every 2 s) and refuses each
+   (`POST /permission/<id>/reply` with `{"reply": "reject", "message"}`).
+   The message is what the model is told: with one the turn goes on, and a
+   refusal without one ends the turn (`session/processor.ts`). The run
+   says it once, as a line that stays: `! OpenCode asked to use C:\ outside
+   the project: refused` (the `agent-notice` event). This is for what the
+   first layer cannot see: an `ask` in an `opencode.json` of the person's,
+   which the server reads itself. A failure of either call changes nothing
+   for the turn.
+3. *A turn that ends with a request still pending says so.* When a refusal
+   failed or did not take, a turn that reaches `turn_timeout` ends "…
+   OpenCode was waiting for a permission nobody could give:
+   external_directory C:\*." And the silence rule treats such a call as not
+   at work: after `silence_timeout` with nothing new the turn is ended with
+   that as the reason, not "sent nothing".
+
+Refusing one request also refuses the session's other pending requests,
+without a reason, and that ends the turn (OpenCode's own behaviour). The
+question tool's own requests (`GET /question`) are not read: the tool is
+denied in the configuration.
+
 | Adapter | How it runs |
 | --- | --- |
 | Claude Code (`claude_code.py`) | `claude -p --output-format stream-json --verbose --permission-mode acceptEdits` with an allowed-tools list (Read, Edit, MultiEdit, Write, Glob, Grep, LS, TodoWrite, package installs, `npx tsc`, `npm run build/lint`, `ls`, `git status/diff`) and denied tools (`Edit/MultiEdit/Write(.contexer/**)`, `git commit/push/reset/checkout`, `rm -rf`); `--max-budget-usd`, `--model`, `--resume <session>`. The prompt goes to stdin; NDJSON events are parsed for progress, cost and the final `result` |
 | Codex (`codex_agent.py`) | `codex exec --json --skip-git-repo-check --sandbox workspace-write --config approval_policy="never" --config sandbox_workspace_write.network_access=true --cd <dir> [--model] -`, and `resume <thread_id> -` for repairs. Only `turn.completed` / `turn.failed` end a turn. Codex reports no cost, so `--budget` does not apply |
-| OpenCode (`opencode_agent.py`) | Talks to `opencode serve` over HTTP (its own server on a free port for each run; `OPENCODE_SERVER_URL` names one to use instead), starting it if `/global/health` does not answer (60 s). A session per run; tool calls are polled every 2 s for progress. The server is started with `OPENCODE_CONFIG_CONTENT` carrying `permission.edit` rules that deny `.contexer/**`, added to any config the user passes (checked live on OpenCode 1.4.3; a shell command can still write there, which the tamper guard catches). On a timeout, a silence longer than `silence_timeout` or Ctrl+C the session is aborted. With `OPENROUTER_API_KEY` and no model chosen it uses `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free` |
+| OpenCode (`opencode_agent.py`) | Talks to `opencode serve` over HTTP (its own server on a free port for each run; `OPENCODE_SERVER_URL` names one to use instead), starting it if `/global/health` does not answer (60 s). A session per run; tool calls are polled every 2 s for progress. The server is started with `OPENCODE_CONFIG_CONTENT` carrying `permission.edit` rules that deny `.contexer/**` and rules that refuse whatever OpenCode would ask a person (above), added to any config the user passes (checked live on OpenCode 1.4.3; a shell command can still write there, which the tamper guard catches). On a timeout, a silence longer than `silence_timeout` or Ctrl+C the session is aborted. With `OPENROUTER_API_KEY` and no model chosen it uses `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free` |
 | Scripted (`scripted.py`) | Applies queued file writes per turn (`None` deletes). `--agent scripted --model turns.json` reads them from a JSON list; used by tests and to try a setup without a model |
 
 Claude Code and Codex run in a worker thread; on cancellation the tree is
@@ -2030,7 +2074,8 @@ The events of a turn, all in `--json` and `trace.jsonl`: `agent` (a tool
 call: `message` is its line, and `tool`, `target`, `running` when the
 adapter knows them), `agent-busy`, `agent-idle`, `agent-says` (one line of
 what the agent said, at most 300 characters, secrets masked),
-`agent-usage`, `agent-note` (the agent's session id), and `agent-quiet`
+`agent-usage`, `agent-note` (the agent's session id), `agent-notice` (what was
+done to the turn: a permission that was refused), and `agent-quiet`
 (`model`, `seconds`): the run's own line about a silence, after 30 s and
 then every 30 s while it lasts, for a log that has no clock. `files`,
 `tokens` and `cost_usd` ride on these when the agent reported them;

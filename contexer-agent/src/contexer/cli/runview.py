@@ -221,6 +221,10 @@ class RunView:
             if self.verbose:
                 self._line(f"    [dim]{escape(event.message)}[/]")
             return
+        if kind == "agent-notice":
+            # What was done to the turn, which the agent's own events do not say: a line that stays.
+            self._line(f"  {term.mark('warn')} {escape(event.message)}")
+            return
         self.heard_at = event.at
         if data.get("files") is not None:
             self.files = int(data["files"])

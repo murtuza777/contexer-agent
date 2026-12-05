@@ -18,10 +18,12 @@ def test_a_callback_that_takes_lines_is_told_the_tool_calls_and_nothing_else() -
         Progress("tool", "edit app.js", tool="edit", target="app.js", running=True, files=1),
         Progress("usage", tokens=1200),
         Progress("idle"),
+        Progress("notice", "OpenCode asked to use C:\\ outside the project: refused"),
     ):
         tell(lines.append, progress)
     tell(None, Progress("tool", "read app.js"))  # nobody is watching
-    assert lines == ["OpenCode session ses_1 working", "edit app.js"]
+    # And the two kinds that are lines for a log: the session's id, and what the run did to the turn.
+    assert lines == ["OpenCode session ses_1 working", "edit app.js", "OpenCode asked to use C:\\ outside the project: refused"]
 
 
 def test_a_watcher_is_told_everything_and_a_plain_line_reaches_it_as_a_tool_call() -> None:

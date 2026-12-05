@@ -23,7 +23,7 @@ from contexer.agents.base import AgentTurn, CodingAgentAdapter, Progress, Progre
 from contexer.agents.claude_code import agent_env
 from contexer.checkpoint.shadow import SECRET_FILES
 from contexer.opencode.adapter import OpenCodeAdapter
-from contexer.opencode.models import ExecutionStatus, OpenCodeExecutionResult
+from contexer.opencode.models import ExecutionStatus, OpenCodeExecutionResult, OpenCodePermission
 from contexer.procutil import ProcessTree, spawn_tree
 
 
@@ -110,7 +110,7 @@ class OpenCodeAgent(CodingAgentAdapter):
                 return AgentTurn(
                     status="failed",
                     session_id=session_id,
-                    error=_stopped_silent(f"{self.provider}/{self.model_id}", quiet, tools.error),
+                    error=_stopped_silent(f"{self.provider}/{self.model_id}", quiet, tools.error, tools.waiting),
                     duration_seconds=time.monotonic() - started,
                     tool_calls=tools.count,
                     tokens=tools.tokens,
@@ -142,7 +142,9 @@ class OpenCodeAgent(CodingAgentAdapter):
         error = result.error
         if timed_out:
             await _stop(adapter, session_id)
-            if tools.error:  # not a bare timeout when the server said why nothing came
+            if tools.waiting:  # not a bare timeout when the server was waiting, or said why nothing came
+                error = f"{error} {_WAITED}: {tools.waiting}."
+            elif tools.error:
                 error = f"{error} OpenCode reported: {tools.error}."
         return AgentTurn(
             status="timeout" if timed_out else status,  # type: ignore[arg-type]
@@ -191,8 +193,8 @@ PROTECTED_EDIT_PATTERNS = (".contexer/**", "**/.contexer/**")
 # OpenCode's `permission` config (https://opencode.ai/docs/permissions; the page as of 1.4.3, the version this was
 # written against: https://github.com/anomalyco/opencode/blob/v1.4.3/packages/web/src/content/docs/permissions.mdx):
 # `read` matches the file's path, `bash` matches each parsed command, `*` is any run of characters, and the last
-# rule that matches wins. OpenCode itself denies `*.env` and `*.env.*` to `read`; it has no rule for .dev.vars,
-# and none for the shell.
+# rule that matches wins. That page says OpenCode itself denies `*.env` and `*.env.*` to `read` (its code asks:
+# see ENV_READ_RULES); it has no rule for .dev.vars, and none for the shell.
 SECRET_READ_PATTERNS = tuple(f"*{name}" for name in SECRET_FILES)
 # The file as an argument of a command: `cat .env`, `grep KEY apps/web/.env -n`. The space before the name is what
 # keeps `grep -rn process.env src` allowed. A deny-list of command text is a first layer and no more: a script
@@ -222,10 +224,68 @@ def _with_denials(current: object, denied: tuple[str, ...], default: str | None 
     return rules
 
 
+# What OpenCode asks a person about unless a rule says otherwise: a path outside the project, and the same
+# call three times (1.4.3, agent/agent.ts: `doom_loop: "ask"`, `external_directory: {"*": "ask"}` for every
+# agent). Nobody is there to answer during a run, and the server waits for the answer for as long as the
+# turn lasts. Seen on 2026-12-05: a `glob` from the root of the drive held a turn until its time limit.
+ASKED_BY_DEFAULT = ("external_directory", "doom_loop")
+# The same file has `read` ask for `*.env` and `*.env.*` and allow `*.env.example` (the documentation page
+# says they are denied). The names in SECRET_FILES are refused by name; these refuse the other env files.
+ENV_READ_RULES = {"*.env.*": "deny", "*.env.example": "allow"}
+# The tool with which the model asks the person a question. `opencode serve` offers it (tool/registry.ts),
+# its answer too would never come, and no rule of the person's can change that.
+ASKS_A_PERSON = "question"
+
+
+def _unasked(rules: Any) -> Any:
+    """Rules as a run can use them: every ``ask`` is a ``deny``, because nobody can answer.
+
+    A permission's value is one word or rules by pattern, and the whole ``permission`` block is a map of
+    those: this takes any of the three.
+    """
+    if isinstance(rules, str):
+        return "deny" if rules == "ask" else rules
+    if isinstance(rules, dict):
+        return {str(key): _unasked(value) for key, value in rules.items()}
+    return rules
+
+
+def _for_a_run(given: Any) -> dict[str, Any]:
+    """The ``permission`` block the server is started with, from the one the person passed (or nothing).
+
+    What they allow or deny stays. What would be asked is refused: an ``ask`` of theirs, and OpenCode's own
+    defaults that ask, unless a rule of theirs already decides the same thing. Their rules come first and
+    Contexer's denials last, because the last rule that matches wins.
+    """
+    if isinstance(given, str):
+        given = {"*": given}  # one word for every permission is OpenCode's short form of a rule for "*"
+    permission: dict[str, Any] = _unasked(given) if isinstance(given, dict) else {}
+    decided = "*" in permission  # they have a rule for every permission: none of OpenCode's defaults is left
+    permission["edit"] = _with_denials(permission.get("edit"), PROTECTED_EDIT_PATTERNS, default="allow")
+    read = permission.get("read")
+    theirs = read if isinstance(read, dict) else {}
+    if not decided and not isinstance(read, str) and "*" not in theirs:
+        read = {**ENV_READ_RULES, **theirs}  # theirs after, so a file they allow by name stays allowed
+    permission["read"] = _with_denials(read, SECRET_READ_PATTERNS)
+    permission["bash"] = _with_denials(permission.get("bash"), SECRET_SHELL_PATTERNS)
+    for name in ASKED_BY_DEFAULT:
+        rules = permission.get(name)
+        if decided or isinstance(rules, str):
+            continue
+        if not isinstance(rules, dict):
+            permission[name] = "deny"
+        elif "*" not in rules:  # their folders stay allowed; every other path is refused, not asked about
+            permission[name] = {"*": "deny", **rules}
+    permission.pop(ASKS_A_PERSON, None)
+    permission[ASKS_A_PERSON] = "deny"
+    return permission
+
+
 def opencode_env(model: str | None = None) -> dict[str, str]:
     """The environment for `opencode serve`: the agent environment, plus rules that deny edits under .contexer/
-    and reading the project's secret files. ``model`` is the ``provider/model`` the turns will ask for: an
-    Azure deployment is described to OpenCode here (:func:`_azure_provider`)."""
+    and reading the project's secret files, and that refuse whatever OpenCode would ask a person.
+    ``model`` is the ``provider/model`` the turns will ask for: an Azure deployment is described to OpenCode
+    here (:func:`_azure_provider`)."""
     env = agent_env()
     raw = env.get("OPENCODE_CONFIG_CONTENT", "").strip()
     try:
@@ -234,12 +294,13 @@ def opencode_env(model: str | None = None) -> dict[str, str]:
         return env  # not ours to repair; OpenCode reports it
     if not isinstance(config, dict):
         return env
-    permission = config.get("permission")
-    permission = dict(permission) if isinstance(permission, dict) else {}
-    permission["edit"] = _with_denials(permission.get("edit"), PROTECTED_EDIT_PATTERNS, default="allow")
-    permission["read"] = _with_denials(permission.get("read"), SECRET_READ_PATTERNS)
-    permission["bash"] = _with_denials(permission.get("bash"), SECRET_SHELL_PATTERNS)
-    config["permission"] = permission
+    config["permission"] = _for_a_run(config.get("permission"))
+    agents = config.get("agent")
+    if isinstance(agents, dict):  # an agent's own rules win over the ones above, so an ask there is turned too
+        config["agent"] = {
+            name: {**agent, "permission": _unasked(agent["permission"])} if isinstance(agent, dict) and "permission" in agent else agent
+            for name, agent in agents.items()
+        }
     # No language servers, unless the person asked for them. Seen in a live run: after its first edit
     # OpenCode waited 45 seconds for a TypeScript server, then began downloading and building an ESLint
     # server and never came back, so a one-line change took the whole turn. The work is proven in a
@@ -316,6 +377,10 @@ class _ToolWatch:
         # limit the model got past is not why a turn ended later.
         self._failed = ""
         self._retrying = ""
+        # Permission requests of this turn that were refused (each is said once), and what the server is
+        # still waiting to be allowed ("external_directory C:\*"): a refusal that failed, or did not take.
+        self._refused: set[str] = set()
+        self.waiting = ""
 
     @property
     def error(self) -> str:
@@ -330,7 +395,8 @@ class _ToolWatch:
         Returns on its own only for a silence, with its length: ``silence`` is set, the session has gained
         nothing from the agent for that long, and nothing the agent began is unfinished. A command that
         runs for ten minutes is a running tool call, and a model that is writing a long file is a tool
-        call whose input has begun: neither is silent.
+        call whose input has begun: neither is silent. A call that waits for a permission nobody can
+        give is not at work either: that ends the turn too, with the permission as the reason.
         """
         while True:
             await asyncio.sleep(self.interval)
@@ -339,9 +405,36 @@ class _ToolWatch:
             except Exception:  # progress is best effort; the turn's own result is what counts
                 continue  # and a look that failed says nothing about a silence
             await self._ask_what_is_wrong(adapter, session_id)
+            await self._refuse_what_is_asked(adapter, session_id, on_progress)
             quiet = time.monotonic() - self.heard
-            if silence > 0 and not self._begun and quiet >= silence:
+            if silence > 0 and quiet >= silence and (not self._begun or self.waiting):
                 return quiet
+
+    async def _refuse_what_is_asked(self, adapter: OpenCodeAdapter, session_id: str, on_progress: ProgressFn | None) -> None:
+        """Refuse the permission requests the server is waiting on for this session, and say so.
+
+        The server's own rules are the first guard (``opencode_env``): this is for what gets past them, such
+        as an ``ask`` in a configuration file of the person's that Contexer never sees. Nobody is there to
+        answer, and the server waits for as long as the turn lasts. A call that fails is harmless: the
+        request stays, and a turn that ends at a limit names it.
+        """
+        directory = str(self.workdir)
+        try:
+            pending = await adapter.pending_permissions(session_id, directory)
+        except Exception:  # a server that cannot say: the turn goes on as it did before
+            return
+        waiting: list[str] = []
+        for request in pending:
+            try:
+                refused = await adapter.refuse_permission(request.id, REFUSAL, directory)
+            except Exception:
+                refused = False
+            if refused and request.id not in self._refused:
+                self._refused.add(request.id)
+                tell(on_progress, Progress("notice", f"OpenCode asked {_asked(request)}: refused"))
+            else:  # the refusal failed, or it was refused at an earlier look and is still there
+                waiting.append(f"{request.permission} {', '.join(request.patterns)}".strip())
+        self.waiting = "; ".join(waiting)
 
     async def _ask_what_is_wrong(self, adapter: OpenCodeAdapter, session_id: str) -> None:
         """Keep the provider's answer while the server retries a call (a rate limit, an overload), for the turn's error."""
@@ -433,8 +526,31 @@ async def _stop(adapter: OpenCodeAdapter, session_id: str) -> None:
         pass
 
 
-def _stopped_silent(model: str, seconds: float, reported: str) -> str:
-    """Why a turn was ended for silence: who, how long, and what to try. ``reported`` is what the server said went wrong."""
+# What the model is told when a permission it needs is refused. With a reason the server gives it to the model and
+# the turn goes on; a refusal without one ends the turn (1.4.3, permission/index.ts and session/processor.ts).
+REFUSAL = "Nobody is here to answer during this run, so this was refused. Work inside the project folder."
+_WAITED = "OpenCode was waiting for a permission nobody could give"
+
+
+def _asked(request: OpenCodePermission) -> str:
+    """What a permission request asks for, as it reads after "OpenCode asked": ``to use C:\\ outside the project``."""
+    patterns = ", ".join(request.patterns)
+    if request.permission == "external_directory":
+        where = request.metadata.get("filepath") or request.metadata.get("parentDir") or patterns
+        return f"to use {where} outside the project"
+    if request.permission == "doom_loop":
+        return f"whether to make the same {request.metadata.get('tool') or 'tool'} call again"
+    return f"for permission to use {request.permission}" + (f" ({patterns})" if patterns else "")
+
+
+def _stopped_silent(model: str, seconds: float, reported: str, waiting: str = "") -> str:
+    """Why a turn was ended for silence: who, how long, and what to try.
+
+    ``reported`` is what the server said went wrong. ``waiting`` is a permission it was waiting to be given
+    and Contexer could not refuse: then that is the reason, not the model.
+    """
+    if waiting:
+        return f"{_WAITED}: {waiting}, so the turn was stopped after {span(seconds)}."
     said = f"{model} sent nothing for {span(seconds)}, so the turn was stopped."
     if reported:
         return f"{said} OpenCode reported: {reported}. Try another model with --model, or run `contexer setup`."

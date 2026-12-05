@@ -677,6 +677,15 @@ sends anything. Claude Code and Codex are not ended early (their streams
 cannot tell a model that is writing a long file from one that is gone), so
 there only `turn_timeout` ends a turn.
 
+**OpenCode's permission questions.** OpenCode can stop a tool call and ask
+whether it may go on (a path outside the project, the same call three
+times, any rule you set to `ask`). Nobody is there to answer during a run,
+so Contexer starts its server with those refused, and refuses any request
+that is pending all the same. The run says so: `! OpenCode asked to use C:\
+outside the project: refused`, and the model is told to work inside the
+project. What you allow in your own OpenCode configuration stays allowed;
+an `ask` is a `deny` for the run.
+
 Each of Contexer's agents can have its own model and step cap, so the
 cheap decisions can go to a small model:
 

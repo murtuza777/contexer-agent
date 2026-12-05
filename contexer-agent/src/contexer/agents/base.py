@@ -24,7 +24,7 @@ TurnStatus = Literal["completed", "failed", "timeout", "budget_exceeded", "cance
 # Progress callback: short human-readable lines ("Editing src/App.tsx"), one per tool call.
 ProgressFn = Callable[[str], None]
 
-ProgressKind = Literal["tool", "busy", "idle", "message", "usage", "note"]
+ProgressKind = Literal["tool", "busy", "idle", "message", "usage", "note", "notice"]
 
 
 @dataclass(frozen=True)
@@ -39,6 +39,8 @@ class Progress:
     * ``message``: what the agent said, in ``text``.
     * ``usage``: only the counts changed.
     * ``note``: a line for a log that is none of these (the session's id).
+    * ``notice``: something the adapter did to the turn that a person should see (a permission the agent
+      asked for and was refused).
 
     The counts are for the turn so far and ride on any kind. None means the agent's stream has not said:
     never zero. ``files`` are the files its edit tools touched, ``tokens`` every token of its model calls,
@@ -74,7 +76,7 @@ def tell(on_progress: ProgressFn | None, progress: Progress) -> None:
     """Pass ``progress`` on: whole to a :class:`TurnWatcher`, as its line to a callback that takes lines."""
     if isinstance(on_progress, TurnWatcher):
         on_progress(progress)
-    elif on_progress is not None and progress.kind in ("tool", "note") and progress.text:
+    elif on_progress is not None and progress.kind in ("tool", "note", "notice") and progress.text:
         on_progress(progress.text)
 
 
