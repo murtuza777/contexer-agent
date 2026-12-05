@@ -66,13 +66,15 @@ class TurnEvents:
         if progress.kind == "tool":
             # A call that is not running was over when it was reported; one that began before it may still run.
             self._busy = self._busy or progress.running
-            call: dict[str, Any] = {name: value for name, value in (("tool", progress.tool), ("target", progress.target)) if value}
+            # A command line can hold a key or a password, and `--plain` prints every call: masked like the rest.
+            target = self._mask(progress.target) if progress.target else ""
+            call: dict[str, Any] = {name: value for name, value in (("tool", progress.tool), ("target", target)) if value}
             if progress.running:
                 call["running"] = True
-            self.ctx.event("agent", progress.text, **call, **counts)
+            self.ctx.event("agent", self._mask(progress.text), **call, **counts)
         elif progress.kind == "busy":
             self._busy = True
-            self.ctx.event("agent-busy", progress.text, **counts)
+            self.ctx.event("agent-busy", self._mask(progress.text), **counts)
         elif progress.kind == "idle":
             self._busy = False
             self.ctx.detail("agent-idle", **counts)
@@ -86,7 +88,7 @@ class TurnEvents:
             if counts:
                 self.ctx.detail("agent-usage", **counts)
         elif progress.text:
-            self.ctx.event("agent-notice" if progress.kind == "notice" else "agent-note", progress.text)
+            self.ctx.event("agent-notice" if progress.kind == "notice" else "agent-note", self._mask(progress.text))
 
     async def say_when_quiet(self) -> None:
         """Runs beside the turn, and is cancelled when the turn ends."""

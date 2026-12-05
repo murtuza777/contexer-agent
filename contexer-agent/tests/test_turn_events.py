@@ -99,6 +99,44 @@ async def test_a_turn_tells_a_watcher_what_the_agent_does_says_and_uses(project:
     assert KEY not in json.dumps(trace)
 
 
+class _RunsWithAKey(RecordingAgent):
+    model = "azure/gpt-5.4"
+
+    async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> Any:
+        watcher = kwargs["on_progress"]
+        command = f"curl -H 'Authorization: Bearer {KEY}' localhost:3000/login"
+        tell(watcher, Progress("tool", f"bash {command}", tool="bash", target=command, running=True))
+        tell(watcher, Progress("notice", f"OpenCode asked to run a command with {KEY}: refused"))
+        tell(watcher, Progress("note", f"OpenCode session started with {KEY}"))
+        return await super().run_turn(workdir, prompt, **kwargs)
+
+
+async def test_a_secret_in_a_command_or_a_notice_is_masked_in_every_event(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Found in review before 0.9.1: `--plain` now prints every tool call, and only what the agent said was masked,
+    so a password in a command the agent ran would have been written to a CI log."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", KEY)
+    seen: list[RunEvent] = []
+    words: list[tuple[str, str]] = []
+    await GraphController(
+        project, _RunsWithAKey([{"app.js": GOOD_JS + "// a\n"}]), RunSettings(max_repair_rounds=0, review=False, plan=False),
+        runner=fast_runner(), on_detail=seen.append, on_event=lambda kind, message: words.append((kind, message)),
+    ).run(contract(project))  # fmt: skip
+    told = [e for e in seen if e.kind in ("agent", "agent-notice", "agent-note")]
+    assert len(told) >= 3 and any("curl" in e.message for e in told)  # the call is still shown, without the key
+    assert KEY not in json.dumps([[e.kind, e.message, e.data] for e in seen]) and KEY not in json.dumps(words)
+
+
+def test_a_sink_that_raises_cannot_break_the_turn_that_reports_to_it() -> None:
+    """One failed write of a log, or one fault in a view, must not end the agent's turn or mislabel it."""
+    from contexer.agents.base import TurnWatcher
+
+    def broken(_: Any) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    tell(TurnWatcher(broken), Progress("message", "Done."))
+    tell(broken, Progress("tool", "edit app.js", tool="edit", target="app.js"))
+
+
 async def test_an_agent_with_no_model_named_is_called_by_its_name(project: Path) -> None:
     class _Silent(RecordingAgent):
         async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> Any:

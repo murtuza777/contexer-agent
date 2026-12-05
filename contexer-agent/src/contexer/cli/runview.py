@@ -163,6 +163,9 @@ class RunView:
             if data.get("status") not in (None, "completed"):
                 parts.insert(0, f"[yellow]{escape(str(data.get('status')))}[/]")
             self._line("  " + " [dim]·[/] ".join(parts))
+            if data.get("status") not in (None, "completed") and data.get("error"):
+                # Why the turn did not complete: it was in the trace and in run.json, and not on the screen.
+                self._line(f"  {term.mark('warn')} {escape(str(data['error']))}")
             self._turn(None)  # the turn is over; what runs next is not the agent
             self._now("", event.at)
         elif kind == "phase" and data.get("proving"):

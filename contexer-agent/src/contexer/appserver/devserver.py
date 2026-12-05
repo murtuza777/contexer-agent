@@ -29,7 +29,7 @@ import httpx
 
 from contexer.appserver.detect import StartPlan
 from contexer.crew.transcript import Masker
-from contexer.procutil import ProcessTree, child_env, spawn_tree
+from contexer.procutil import ProcessTree, child_env, run_tree, spawn_tree
 
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _ANNOUNCED_URL = re.compile(r"https?://(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0):(\d{2,5})")
@@ -146,16 +146,13 @@ class DevServer:
         self.on_status(f"Installing dependencies (`{display}`)")
         self._record(f"$ {display}")
         try:
-            proc = subprocess.run(
-                self.plan.install_argv,
-                cwd=self.plan.cwd,
-                env=self._env(),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                timeout=_INSTALL_TIMEOUT,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
+            # npm is a launcher that starts node: the limit has to end the whole tree (procutil.run_tree).
+            proc = run_tree(self.plan.install_argv, self.plan.cwd, self._env(), timeout=_INSTALL_TIMEOUT)
+        except subprocess.TimeoutExpired as exc:
+            for line in (exc.output or b"").decode("utf-8", errors="replace").splitlines():
+                self._record(line)  # where the install stood when it was ended
+            raise DevServerError(f"Dependency install failed: {exc}", self.log_tail()) from exc
+        except OSError as exc:
             raise DevServerError(f"Dependency install failed: {exc}", self.log_tail()) from exc
         for line in proc.stdout.decode("utf-8", errors="replace").splitlines():
             self._record(line)

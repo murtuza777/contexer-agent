@@ -420,6 +420,28 @@ def test_with_no_model_to_give_it_opencode_is_refused_and_never_falls_back_to_it
         create_agent("opencode")
 
 
+def test_a_provider_at_an_address_of_its_own_is_not_passed_to_opencode_as_the_stock_one(
+    nobody_chose: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Found in review before 0.9.1: with OpenAI's name and a local server's or a gateway's address, OpenCode was
+    sent `openai/<model>`. It knows nothing of that address, so it would have called OpenAI itself with the
+    gateway's key and a model OpenAI does not have, after the drafting was paid for."""
+    from contexer.agents import create_agent
+    from contexer.agents.opencode_model import NoCodingModel
+
+    monkeypatch.setenv("CONTEXER_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("CONTEXER_LLM_MODEL", "local-model")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-gateway")
+    monkeypatch.setenv("CONTEXER_LLM_BASE_URL", "http://localhost:1234/v1")
+    with pytest.raises(NoCodingModel) as moved:
+        create_agent("opencode")
+    assert "no provider" in moved.value.why and "http://localhost:1234/v1" in moved.value.why
+
+    # The provider at its own address is still passed on.
+    monkeypatch.delenv("CONTEXER_LLM_BASE_URL")
+    assert create_agent("opencode").model == "openai/local-model"
+
+
 def test_a_model_that_is_named_is_used_as_given_and_that_includes_the_free_one(nobody_chose: None, monkeypatch: pytest.MonkeyPatch) -> None:
     from contexer.agents import create_agent
     from contexer.cli.run_resources import choose_agent
