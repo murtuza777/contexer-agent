@@ -4,6 +4,19 @@
 
 Found by a first real run on someone's own project, on 2026-12-05.
 
+### Added
+
+- **While the coding agent works, the run shows what it is doing, not only a timer.** "Agent working" and
+  the seconds read the same for a turn that goes well and for a model that never answers. The block now
+  shows the agent's last tool calls with the one it is inside marked (`› Run npm test`), the last thing it
+  said as one quoted line, and its counts so far: tool calls, files changed, and tokens when the agent
+  reports them (a count it does not report is left out, never shown as 0). Once nothing has arrived for
+  30 s it says `no answer from <model> for 2m 10s`, as a warning after 3 minutes. The line that stays has
+  the calls and tokens: `1 file changed, 4 tool calls, 93.1k tokens, 41s`. `--plain` prints the calls, what
+  was said and the silence as lines, and `--json` and `trace.jsonl` have them as events. Claude Code, Codex
+  and OpenCode each send what their stream has; none reports cost before a turn ends. Tried live with
+  OpenCode on an Azure `gpt-5.4` deployment; not yet with Claude Code or Codex (`#182`).
+
 ### Fixed
 
 - **With OpenCode and no coding model saved, a run builds on the model you chose for Contexer, and says so
@@ -30,6 +43,25 @@ Found by a first real run on someone's own project, on 2026-12-05.
   check is left that tests the goal, `contexer run` ends before approval and before any coding turn,
   `contexer test` does not start the Tester and `contexer contract draft` saves nothing. With no app that
   starts, the reason also says how to tell Contexer to start one (`#183`).
+- **Nothing OpenCode asks a person can hold a run until its time limit.** A model searched from the root of
+  the drive, OpenCode asked whether it may leave the project, nobody was there to answer, and the turn sat
+  until Contexer's limit and said only "timed out": three times out of three on an Azure `gpt-5.4`
+  deployment. Contexer now starts OpenCode with what it would ask about refused: a path outside the project,
+  the same call three times, reading an env file, and the tool that asks the person a question. An `ask` in
+  your own OpenCode configuration is a `deny` for the run; what you allow stays allowed. A request that is
+  pending all the same is refused while the turn runs, with a reason the model is given so it carries on,
+  and the run says so. A turn that still ends at a limit with a request pending names it. With this, a
+  whole run on that deployment succeeded in 1m 04s, 7 of 7 checks proven (`#184`).
+- **A turn in which OpenCode's model sends nothing ends after four minutes and says why.** A run on a model
+  that never answered waited the whole 15-minute turn and ended "Execution timed out after 900.0 seconds".
+  A turn is now stopped once the session has gained nothing at all for `[agent] silence_timeout` seconds
+  (240; 0 turns it off), and the reason names the model and the time and says what to try. When OpenCode's
+  server said what was wrong (a rate limit it is retrying, a refused key), that is in the reason. An agent
+  inside a long command, and a model that has begun to answer, are not silent. Claude Code and Codex are
+  not ended early: their streams cannot tell a model that is writing a long file from one that is gone.
+  Tried on fakes built from OpenCode 1.4.3's source, not on a live silent model (`#181`).
+- A file changed by a patch (`apply_patch`, how the gpt-5 family edits in OpenCode) is named in the run's
+  activity and counted, instead of a bare "Edit".
 
 ## 0.9.0 — 2026-12-04
 

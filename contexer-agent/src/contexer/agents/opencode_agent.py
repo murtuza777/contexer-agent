@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import socket
 import time
@@ -347,6 +348,8 @@ _TARGET_KEYS = ("filePath", "path", "command", "pattern", "url")
 
 # OpenCode's tools that write a file.
 _EDIT_TOOLS = {"edit", "write", "multiedit", "patch", "apply_patch"}
+# The files an `apply_patch` call names in its text: "*** Update File: src/app.js".
+_PATCH_FILE = re.compile(r"^\*\*\* (?:Update|Add|Delete) File: (.+)$", re.MULTILINE)
 
 
 class _ToolWatch:
@@ -509,15 +512,24 @@ class _ToolWatch:
 
     def _call(self, tool: str, params: dict, running: bool) -> Progress:
         target = next((str(params[k]) for k in _TARGET_KEYS if params.get(k)), "")
+        # A patch is one text with its files named inside it (the gpt-5 family edits this way).
+        patched = [self._in_project(name) for name in _PATCH_FILE.findall(str(params.get("patchText") or ""))]
         try:
             target = Path(target).resolve().relative_to(self.workdir).as_posix() if target else target
         except (ValueError, OSError):
             pass
-        target = target[:100]
-        if tool in _EDIT_TOOLS and target:
-            self.edited.add(target)
+        target = (target or (patched[0] if patched else ""))[:100]
+        if tool in _EDIT_TOOLS:
+            self.edited.update(name[:100] for name in (patched or [target]) if name)
         files = len(self.edited) or None
         return Progress("tool", f"{tool} {target}".strip(), tool=tool, target=target, running=running, files=files)
+
+    def _in_project(self, name: str) -> str:
+        """``name`` as a path inside the project when it is one, as given otherwise."""
+        try:
+            return (self.workdir / name.strip()).resolve().relative_to(self.workdir).as_posix()
+        except (ValueError, OSError):
+            return name.strip()
 
 
 async def _stop(adapter: OpenCodeAdapter, session_id: str) -> None:

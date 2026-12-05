@@ -137,6 +137,21 @@ async def test_a_watcher_follows_the_model_from_its_first_thought_to_its_tokens(
     assert watch.count == 2 and watch.tokens == 3000
 
 
+async def test_a_patch_names_the_files_it_changes(tmp_path: Path) -> None:
+    """Models of the gpt-5 family edit with `apply_patch`, whose input is one patch text and no path: seen live
+    on 2026-12-05 as a bare "Edit" with no file and "0 files" until the turn ended."""
+    import contexer.agents.opencode_agent as module
+
+    session, seen = _Session(), []
+    watch = module._ToolWatch(tmp_path)
+    lines = ["*** Begin Patch", "*** Update File: src/app.js", "@@", "-old", "+new", "*** Add File: src/extra.js", "+x", "*** End Patch"]
+    patch = "\n".join(lines)
+    session.parts = [_part("c1", "tool", callID="call_1", tool="apply_patch", state={"status": "completed", "input": {"patchText": patch}})]
+    await watch.poll(session, "ses_1", TurnWatcher(seen.append))  # type: ignore[arg-type]
+    assert seen == [Progress("tool", "apply_patch src/app.js", tool="apply_patch", target="src/app.js", files=2)]
+    assert watch.edited == {"src/app.js", "src/extra.js"}
+
+
 async def test_a_turn_says_how_many_tokens_it_used_and_a_repair_turn_only_its_own(tmp_path: Path) -> None:
     agent = OpenCodeAgent(model="azure/gpt-5.4", start_server=False)
     fake = _FakeAdapter(tmp_path)
