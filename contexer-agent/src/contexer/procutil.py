@@ -172,7 +172,86 @@ def spawn_tree(
     return ProcessTree(proc, job)
 
 
+def run_tree(
+    argv: list[str],
+    cwd: str | Path,
+    env: dict[str, str] | None = None,
+    *,
+    timeout: float,
+    started: list[ProcessTree] | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    """``subprocess.run`` for a command that starts others: at the limit the whole tree is ended.
+
+    ``subprocess.run(timeout=)`` kills the one process it started. Through a shell or npm's launcher the
+    real command is a grandchild: on Windows it holds the pipe and ``run`` then reads to the command's end
+    with no limit, and on POSIX it goes on running behind the caller. Here the limit ends everything the
+    command started, and ``subprocess.TimeoutExpired`` carries what was printed until then.
+
+    ``started`` is given the tree as soon as it runs, so a caller that stops waiting can end it.
+    """
+    tree = spawn_tree(argv, cwd, env)
+    if started is not None:
+        started.append(tree)
+    try:
+        output, _ = tree.proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        tree.kill(grace=3)
+        try:
+            output, _ = tree.proc.communicate(timeout=5)
+        except (subprocess.TimeoutExpired, ValueError, OSError):
+            output = b""
+        raise subprocess.TimeoutExpired(argv, timeout, output=output) from None
+    finally:
+        tree.kill(grace=1)
+    return subprocess.CompletedProcess(argv, tree.proc.returncode, output or b"")
+
+
 _CREATE_SUSPENDED = 0x00000004
+
+
+def outside_ctrl_c() -> dict[str, Any]:
+    """The keyword arguments that start a child where the terminal's Ctrl+C does not reach it.
+
+    A terminal sends Ctrl+C to every process in its foreground group, not only to Contexer. On Windows a
+    process group of its own has Ctrl+C turned off; on POSIX a session of its own has no terminal at all,
+    so such a child can never ask a question there either.
+    """
+    if sys.platform == "win32":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def run_to_the_end(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+    """``subprocess.run`` for a command that Ctrl+C must not cut short: a git that is writing files or an index.
+
+    Seen with a real press during a restore of 3,000 files: git died with it, 729 files were put back and
+    2,271 were not. The command is started outside the terminal's Ctrl+C (``outside_ctrl_c``). Where the
+    press raises KeyboardInterrupt in Python, that is raised once the command has ended: ``subprocess.run``
+    would kill the child first, and a git that is killed leaves its ``index.lock`` behind. The command's own
+    ``timeout`` still bounds it.
+    """
+    result: list[subprocess.CompletedProcess[Any]] = []
+    failure: list[BaseException] = []
+
+    def work() -> None:
+        try:
+            result.append(subprocess.run(argv, **outside_ctrl_c(), **kwargs))
+        except BaseException as exc:  # handed to the caller as it is, a timeout included
+            failure.append(exc)
+
+    worker = threading.Thread(target=work, name="contexer-command", daemon=True)
+    worker.start()
+    pressed: KeyboardInterrupt | None = None
+    while worker.is_alive():
+        try:
+            worker.join()
+        except KeyboardInterrupt as exc:
+            pressed = exc
+    if pressed is not None:
+        raise pressed
+    if failure:
+        raise failure[0]
+    return result[0]
 
 
 def _resume(proc: subprocess.Popen[bytes]) -> None:

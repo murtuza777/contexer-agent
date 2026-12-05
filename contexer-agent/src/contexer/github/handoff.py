@@ -42,7 +42,7 @@ from contexer.crew.reviewer import found_by, holds_pull_request, prescan
 from contexer.crew.triage import MOVE_LABELS
 from contexer.evidence.screenshots import CheckScreenshot, check_screenshots
 from contexer.github.api import GitHubClient, GitHubError, github_token, repo_of
-from contexer.procutil import REPOSITORY_TOKENS
+from contexer.procutil import REPOSITORY_TOKENS, run_to_the_end
 
 if TYPE_CHECKING:
     from contexer.controller.models import RunOutcome
@@ -187,6 +187,15 @@ def hand_off(
     paths = [(prefix / p).as_posix() for p in outcome.changed_files]
     contract_file = (prefix / CONTEXER_DIR / CONTRACTS_DIR / f"{contract.id}.json").as_posix()
     note = "The repository's git hooks changed during the run, so they were not run for this commit or this push. " if hooks_changed else ""
+    ignored = _ignored(plan.root, paths)
+    if ignored:
+        # Seen: `git add` stopped at such a path after the whole run, with the new branch made and half of the change staged.
+        paths = [p for p in paths if p not in ignored]
+        named = [_in_project(p, prefix) for p in ignored]
+        listed = ", ".join(named[:5]) + (f" and {len(named) - 5} more" if len(named) > 5 else "")
+        if not paths:
+            raise HandoffError(f"the repository ignores every file the run changed ({listed}), so there is nothing to commit")
+        note += f"Not committed: {listed} (the repository ignores {'it' if len(named) == 1 else 'them'}; `git add -f` takes a file that belongs in it). "
     if (plan.root / contract_file).is_file():
         if _git(plan.root, "check-ignore", "--quiet", contract_file) is None:
             paths.append(contract_file)
@@ -210,7 +219,10 @@ def hand_off(
 
     branch = _free_branch(plan, f"contexer/{contract.id}")
     _git_or_fail(plan.root, *quiet, "switch", "--quiet", "-c", branch)
-    _git_or_fail(plan.root, *quiet, "add", "--all", "--", *paths)
+    try:
+        _git_or_fail(plan.root, *quiet, "add", "--all", "--", *paths)
+    except HandoffError as exc:
+        raise HandoffError(f"{exc}\n{_back_to_base(plan, branch, quiet)}") from exc
     # What is scanned is what is staged, all of it. The diff a run keeps is cut to size, and a lockfile alone can fill it.
     staged = _git(plan.root, "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "--", *paths, timeout=120)
     automatic = contract.approval is not None and contract.approval.by == AUTOMATIC_APPROVAL
@@ -292,6 +304,36 @@ def hand_off(
     return Handoff(branch, commit, True, str(pull.get("html_url") or compare), True, bool(pull.get("draft", not succeeded)), note)
 
 
+def _ignored(root: Path, paths: list[str]) -> list[str]:
+    """Which of ``paths`` the repository ignores. `git add` refuses such a path, and stops there.
+
+    The rules of the whole repository are asked: its ``.gitignore`` files at every level and its
+    ``.git/info/exclude``. A file that is in git already is never one of them, whatever a rule says.
+    """
+    if not paths:
+        return []
+    asked = _git_raw(root, "check-ignore", "--stdin", "-z", data="\0".join(paths).encode("utf-8", errors="surrogateescape"))
+    if asked is None or asked.returncode != 0:  # 1 when it ignores none of them
+        return []
+    found = set(asked.stdout.decode("utf-8", errors="surrogateescape").split("\0"))
+    return [path for path in paths if path in found]
+
+
+def _back_to_base(plan: HandoffPlan, branch: str, quiet: tuple[str, ...]) -> str:
+    """Undo the start of a hand-over that stopped before its commit. A sentence that says where the checkout is.
+
+    Seen: `git add` failed after the branch was made, and the checkout was left on ``contexer/<id>`` with
+    half of the change staged. The index goes back to the last commit (nothing was staged when the run
+    began: ``plan_handoff``), then the checkout to the base branch, and the new branch, which holds nothing,
+    is deleted. The files themselves are not touched.
+    """
+    _git(plan.root, "reset", "--quiet")
+    if _git(plan.root, *quiet, "switch", "--quiet", plan.base) is None:
+        return f"Nothing was committed. The checkout is on the new branch {branch}: `git switch {plan.base}` goes back."
+    _git(plan.root, "branch", "--quiet", "-d", branch)
+    return f"Nothing was committed, and the checkout is back on {plan.base}; the files are as the run left them."
+
+
 def left_by_tools(project: Path) -> list[str]:
     """The folders in ``project`` that hold what a coding agent's tools wrote (``TOOL_LEFTOVERS``) and git would take.
 
@@ -351,6 +393,10 @@ def make_patch(plan: HandoffPlan, outcome: RunOutcome, contract: Contract) -> by
     _unchanged_or_fail(plan, outcome, contract)
     prefix = plan.project.relative_to(plan.root)
     paths = [(prefix / p).as_posix() for p in outcome.changed_files]
+    ignored = _ignored(plan.root, paths)
+    paths = [p for p in paths if p not in ignored]
+    if not paths:  # the repository ignores everything the run changed
+        return None
     contract_file = (prefix / CONTEXER_DIR / CONTRACTS_DIR / f"{contract.id}.json").as_posix()
     if (plan.root / contract_file).is_file() and _git(plan.root, "check-ignore", "--quiet", contract_file) is None:
         paths.append(contract_file)
@@ -933,7 +979,7 @@ def _git(cwd: Path, *args: str, timeout: float = 30, tokens: bool = False) -> st
 def _git_in(cwd: Path, data: bytes, *args: str) -> str | None:
     """Run git with ``data`` on its standard input. What it printed, or None if it failed."""
     try:
-        out = subprocess.run(
+        out = run_to_the_end(
             ["git", "-c", "core.fsmonitor=false", *args], cwd=str(cwd), env=_git_env(False), input=data, capture_output=True, timeout=60
         )
     except (OSError, subprocess.SubprocessError):
@@ -952,7 +998,7 @@ def _git_raw(
     if index is not None:
         env["GIT_INDEX_FILE"] = str(index)
     try:
-        return subprocess.run(
+        return run_to_the_end(
             ["git", "-c", "core.fsmonitor=false", *args], cwd=str(cwd), env=env, input=data, capture_output=True, timeout=timeout
         )
     except (OSError, subprocess.SubprocessError):
@@ -1020,8 +1066,14 @@ def _run_git(cwd: Path, args: tuple[str, ...], timeout: float, *, tokens: bool =
     Without ``tokens`` (everything but a push) the environment has no repository token: a hook that
     runs on a commit is the project's code. The file-system monitor setting names a program too, and is
     never used.
+
+    Git that works in the checkout is not cut short by Ctrl+C in the terminal (``procutil.run_to_the_end``):
+    a `git add` or a commit that dies with the press leaves the index half written. Git that talks to the
+    remote (``tokens``) stays on the terminal: over ssh it may ask there for a key's passphrase, and a push
+    that Ctrl+C ends loses nothing, because the commit is on the local branch.
     """
-    return subprocess.run(
+    run = subprocess.run if tokens else run_to_the_end
+    return run(
         ["git", "-c", "core.fsmonitor=false", *args],
         cwd=str(cwd), env=_git_env(tokens), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
     )  # fmt: skip

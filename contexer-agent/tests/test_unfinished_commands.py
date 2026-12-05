@@ -213,6 +213,28 @@ async def test_a_run_whose_coding_turn_was_stopped_at_its_time_limit_says_so(pro
     assert said in pull_request_body(outcome, contract(project))
 
 
+class SilentAgent(RecordingAgent):
+    """Writes its files, and is then stopped by Contexer because its model sent nothing (OpenCode's silence limit)."""
+
+    async def run_turn(self, workdir: Path, prompt: str, **kwargs: Any) -> AgentTurn:
+        turn = await super().run_turn(workdir, prompt, **kwargs)
+        error = "azure/gpt-5.4 sent nothing for 4m 00s, so the turn was stopped."
+        return turn.model_copy(update={"status": "failed", "error": error, "stopped_early": "its model sent nothing for 4m 00s"})
+
+
+async def test_a_run_whose_coding_turn_was_stopped_for_silence_says_so(project: Path) -> None:
+    """Found in review before 0.9.1: such a turn ended as `failed`, so a pass on the files it had already
+    changed carried no word that the agent never said it was done, where a time limit does."""
+    events: list[tuple[str, str]] = []
+    agent = SilentAgent([{"app.js": GOOD_JS + "// tidied\n"}])
+    outcome = await _graph(project, agent, on_event=lambda kind, message: events.append((kind, message))).run(contract(project))
+
+    said = "The coding agent was stopped in attempt 1 because its model sent nothing for 4m 00s, so its work may be unfinished."
+    assert outcome.terminal == "succeeded" and outcome.caveats == [said]
+    assert outcome.reason == f"{BARE} {said}"
+    assert any(kind == "strategy" and "its model sent nothing for 4m 00s" in message for kind, message in events)
+
+
 async def test_a_stopped_turn_is_still_said_when_a_repair_the_review_asked_for_follows_it(project: Path) -> None:
     # Attempt 1 is cut off and passes; the review asks for one repair of what code saw; attempt 2 completes.
     # Attempt 2 was asked to fix one line, not to finish what attempt 1 was doing.

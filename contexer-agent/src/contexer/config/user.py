@@ -29,6 +29,10 @@ CONFIG_FILE = "config.toml"
 CREDENTIALS_FILE = "credentials.toml"
 
 
+class UserConfigError(Exception):
+    """A file under ``~/.contexer`` cannot be read, so it must not be written over."""
+
+
 class UserSettings(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -54,11 +58,27 @@ def home_dir() -> Path:
     return home
 
 
-def _read_toml(path: Path) -> dict:
+def _read_toml(path: Path, *, strict: bool = False) -> dict:
+    """The tables of ``path``; nothing for a file that is missing.
+
+    Read with a byte-order mark allowed: Windows PowerShell 5.1 writes one, and with it the file read as
+    empty. A file that cannot be read is empty too, so every command still starts, unless ``strict``:
+    whoever is about to write the file again must know that it holds something that was not read.
+    """
     try:
-        return tomllib.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    except (OSError, tomllib.TOMLDecodeError):
-        return {}
+        return tomllib.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        if not strict:
+            return {}
+        problem = "it is not UTF-8 text" if isinstance(exc, UnicodeDecodeError) else str(exc)
+        raise UserConfigError(_unreadable(path, problem)) from exc
+
+
+def _unreadable(path: Path, problem: str) -> str:
+    return (
+        f"{path} cannot be read ({problem}). Contexer does not write over it: "
+        "correct the file, or delete it and run `contexer setup` again."
+    )
 
 
 def load_user_settings() -> UserSettings:
@@ -83,14 +103,24 @@ def save_user_settings(settings: UserSettings) -> Path:
     return path
 
 
-def load_credentials() -> dict[str, str]:
-    keys = _read_toml(contexer_home() / CREDENTIALS_FILE).get("keys") or {}
+def load_credentials(*, strict: bool = False) -> dict[str, str]:
+    """The saved keys. ``strict`` raises :class:`UserConfigError` for a file that holds something this cannot read."""
+    path = contexer_home() / CREDENTIALS_FILE
+    keys = _read_toml(path, strict=strict).get("keys") or {}
+    if not isinstance(keys, dict):
+        if strict:
+            raise UserConfigError(_unreadable(path, "`keys` is not a table of names and keys"))
+        return {}
     return {str(k): str(v) for k, v in keys.items() if v}
 
 
 def save_credential(env_name: str, value: str) -> Path:
-    """Store one API key under the environment variable name its provider uses."""
-    keys = load_credentials()
+    """Store one API key under the environment variable name its provider uses.
+
+    The file is written whole from what was read. One that cannot be read is never written: it read as
+    no keys, and the save then left only the new key in it (:class:`UserConfigError`).
+    """
+    keys = load_credentials(strict=True)
     keys[env_name] = value
     path = home_dir() / CREDENTIALS_FILE
     body = ["# API keys saved by `contexer setup`. Never commit this file.", "", "[keys]", *_toml_pairs(keys)]

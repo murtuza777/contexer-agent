@@ -159,6 +159,43 @@ def test_restart_reinstalls_when_dependencies_changed(tmp_path: Path) -> None:
         server.stop()
 
 
+def test_the_limit_on_the_install_ends_the_install_and_what_it_started(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``npm`` is a launcher that starts ``node``. The limit used to end the launcher alone: on Windows the
+    read then waited for the real install with no limit, and elsewhere the install went on behind the run."""
+    from contexer.appserver import devserver
+
+    # The launcher and the program it starts, as two Python processes.
+    (tmp_path / "install.py").write_text("import subprocess, sys\nsubprocess.run([sys.executable, 'slow.py'])\n", encoding="utf-8")
+    (tmp_path / "slow.py").write_text(
+        "import os, time\nprint('fetching packages', flush=True)\nopen('slow.pid', 'w').write(str(os.getpid()))\n"
+        "time.sleep(30)\nopen('finished.txt', 'w').write('1')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(devserver, "_INSTALL_TIMEOUT", 3.0)
+    plan = StartPlan(
+        argv=[sys.executable, "-c", "pass"], display="x", port=5199, cwd=tmp_path, install_argv=[sys.executable, "install.py"]
+    )
+    server = DevServer(plan)
+
+    started = time.monotonic()
+    try:
+        with pytest.raises(DevServerError) as info:
+            server.start()  # no node_modules: the install runs first
+    finally:
+        server.stop()
+    took = time.monotonic() - started
+
+    assert "Dependency install failed" in str(info.value) and "timed out after 3" in str(info.value)
+    assert took < 20, f"the limit was 3s and the answer came after {took:.1f}s"
+    assert "fetching packages" in info.value.log_tail  # what the install printed before it was ended
+    pid = int((tmp_path / "slow.pid").read_text())
+    deadline = time.monotonic() + 10
+    while _pid_alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert not _pid_alive(pid), "the install outlived its limit"
+    assert not (tmp_path / "finished.txt").exists()
+
+
 def test_a_configured_start_command_with_a_quoted_path_starts(tmp_path: Path) -> None:
     # cmd.exe used to get the quotes escaped as \" and answered "is not recognized".
     (tmp_path / "index.html").write_text("<h1>served</h1>", encoding="utf-8")
