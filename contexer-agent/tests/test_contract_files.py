@@ -133,3 +133,133 @@ def test_approve_writes_the_file_it_read_when_given_a_path(project: Path, tmp_pa
     assert approved.status == "approved"
     assert json.loads(elsewhere.read_text(encoding="utf-8"))["approval"]["by"] == "alice"
     assert _file(project).read_bytes() == original  # the contract of the same id in the project is not written
+
+
+# -- a contract file that cannot be read (DX-16) ------------------------------------------------------------
+
+
+def _cut_off(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text[: len(text) // 2], encoding="utf-8")
+
+
+def _unknown_action(project: Path) -> None:
+    data = json.loads(_file(project).read_text(encoding="utf-8"))
+    data["criteria"][0]["check"]["steps"][1]["action"] = "tap"
+    _file(project).write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+EVERY_CONTRACT = [("contract", "list"), ("replay", "--trace", "off"), ("verify", "--all"), ("verify", "--contract", CONTRACT_ID)]
+
+
+@pytest.mark.parametrize("command", EVERY_CONTRACT, ids=lambda command: " ".join(command))
+def test_a_cut_off_contract_is_one_sentence_and_exit_3(project: Path, command: tuple[str, ...]) -> None:
+    _cut_off(_file(project))
+
+    result = _invoke(*command, "--dir", str(project))
+
+    assert result.exit_code == 3, result.output
+    _a_sentence(result)
+    said = _said(result.output)
+    assert "todo-basics.json" in said and "notvalidJSON" in said and "line148" in said  # where it stops being JSON
+
+
+@pytest.mark.parametrize("command", EVERY_CONTRACT, ids=lambda command: " ".join(command))
+def test_an_unknown_action_is_named_by_criterion_and_step_with_what_it_can_be(project: Path, command: tuple[str, ...]) -> None:
+    _unknown_action(project)
+
+    result = _invoke(*command, "--dir", str(project))
+
+    assert result.exit_code == 3, result.output
+    _a_sentence(result)
+    said = _said(result.output)
+    assert "todo-basics.json" in said
+    assert "criterion1(add-shows-task),step2,action" in said  # counted as a person counts, and by the criterion's id
+    assert "'tap'" in said and "'click','fill'" in said  # what it is, and what it can be
+    assert "errors.pydantic.dev" not in said and "literal_error" not in said and "input_value" not in said
+
+
+def test_doctor_says_the_same_sentence_about_a_contract_it_cannot_read(project: Path) -> None:
+    _unknown_action(project)
+
+    [finding] = [f for f in project_findings(project) if f.area == "Contracts"]
+
+    assert finding.status == "fail"
+    assert "criterion 1 (add-shows-task), step 2, action" in finding.detail and "'tap'" in finding.detail
+    assert "pydantic" not in finding.detail and "validation error" not in finding.detail
+    assert "\n" not in finding.detail  # one sentence
+
+
+def test_contract_list_shows_the_contracts_it_can_read_and_names_the_one_it_cannot(project: Path) -> None:
+    shutil.copyfile(_file(project), _file(project, "old-feature"))
+    _cut_off(_file(project, "old-feature"))
+
+    result = _invoke("contract", "list", "--dir", str(project))
+
+    assert result.exit_code == 3, result.output
+    _a_sentence(result)
+    assert "approvedtodo-basics7/7executable" in _said(result.output)
+    assert "old-feature.json" in _said(result.output) and "notvalidJSON" in _said(result.output)
+
+
+def test_a_run_is_not_started_with_a_traceback_when_another_contract_cannot_be_read(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``contexer run --contract todo-basics`` reads every contract, to replay the others: the one asked for is fine."""
+    from contexer.cli import run_cli
+
+    monkeypatch.setattr(run_cli, "compiler_llm", lambda *_a, **_k: None)
+    monkeypatch.setattr(run_cli, "crew_model", lambda *_a, **_k: None)
+    shutil.copyfile(_file(project), _file(project, "old-feature"))
+    _cut_off(_file(project, "old-feature"))
+    turns = tmp_path / "turns.json"
+    turns.write_text(json.dumps([{"notes.txt": "a turn"}]), encoding="utf-8")
+
+    result = _invoke("run", "--dir", str(project), "--agent", "scripted", "--model", str(turns), "--contract", CONTRACT_ID, "--yes")
+
+    assert result.exit_code == 3, result.output
+    _a_sentence(result)
+    assert "old-feature.json" in _said(result.output) and "notvalidJSON" in _said(result.output)
+    assert not (project / "notes.txt").exists()  # no coding turn was taken
+
+
+def test_contexer_test_reads_the_contracts_before_it_builds_a_model(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It read them after the Intent agent's model call, and ended in a traceback there."""
+    from contexer.cli import test_cli
+
+    built: list[str] = []
+    monkeypatch.setattr(test_cli, "build_model", lambda *_a, **_k: built.append("a model"))
+    _cut_off(_file(project))
+
+    result = _invoke("test", "tasks can be added", "--dir", str(project), "--yes")
+
+    assert result.exit_code == 3, result.output
+    _a_sentence(result)
+    assert "todo-basics.json" in _said(result.output) and "notvalidJSON" in _said(result.output)
+    assert built == []
+    assert not (project / ".contexer" / "runs").exists()  # and no app or browser was started
+
+
+def _contexer_is_a_file(project: Path) -> None:
+    shutil.rmtree(project / ".contexer")
+    (project / ".contexer").write_text("notes\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("command", [("replay",), ("init",), ("contract", "list")], ids=lambda command: " ".join(command))
+def test_a_file_named_dot_contexer_is_a_sentence(project: Path, command: tuple[str, ...]) -> None:
+    _contexer_is_a_file(project)
+
+    result = _invoke(*command, "--dir", str(project))
+
+    assert result.exit_code == 3, result.output
+    _a_sentence(result)
+    assert ".contexer" in _said(result.output) and "isafile" in _said(result.output)
+    assert (project / ".contexer").read_text(encoding="utf-8") == "notes\n"  # the person's file is left alone
+
+
+def test_doctor_says_that_dot_contexer_is_a_file(project: Path) -> None:
+    _contexer_is_a_file(project)
+
+    [finding] = [f for f in project_findings(project) if f.area == "Contracts"]
+
+    assert finding.status == "fail" and "is a file" in finding.detail

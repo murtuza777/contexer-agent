@@ -282,13 +282,15 @@ def _render_access(console: Console, access: AccessReport) -> None:
 
 
 def _resolve_contracts(store: ContractStore, refs: list[str], all_contracts: bool) -> list[Contract]:
-    try:
-        contracts = [store.load(ref) for ref in refs]
-        if all_contracts:
-            known = {c.id for c in contracts}
-            contracts.extend(c for c in store.list() if c.id not in known)
-    except ContractError as exc:
-        raise typer.BadParameter(str(exc)) from exc
+    """The contracts to verify. One that cannot be read ends the command (``cli/__init__.py`` says why, exit 3).
+
+    It used to be raised as a bad parameter: a usage box and exit 2, which a gate reads as "needs action",
+    for a file that was cut off.
+    """
+    contracts = [store.load(ref) for ref in refs]
+    if all_contracts:
+        known = {c.id for c in contracts}
+        contracts.extend(c for c in store.list() if c.id not in known)
     return contracts
 
 
@@ -500,8 +502,9 @@ def print_checklist(console: Console, contract: Contract, *, steps: bool = True)
 def contract_list(project_dir: Path = DirOption) -> None:
     """List the project's contracts and their approval status."""
     console = Console()
-    contracts = ContractStore(project_dir).list()
-    if not contracts:
+    # The ones that can be read are still listed: this is the command a person runs to see what is wrong.
+    contracts, unreadable = ContractStore(project_dir).readable()
+    if not contracts and not unreadable:
         console.print("[dim]No contracts yet. Create one with:[/] contexer contract draft \"<goal>\"")
         return
     colors = {"approved": "dim", "draft": "yellow", "modified": "red"}
@@ -511,6 +514,10 @@ def contract_list(project_dir: Path = DirOption) -> None:
             f"[{colors[c.status]}]{c.status:<9}[/] [bold]{escape(c.id)}[/] "
             f"[dim]{checks}/{len(c.criteria)} executable ·[/] {escape(c.goal.splitlines()[0] if c.goal else '')}"
         )
+    for problem in unreadable:
+        term.note(Console(stderr=True), "fail", escape(str(problem)))
+    if unreadable:
+        raise typer.Exit(code=3)
 
 
 @contract_app.command("show")

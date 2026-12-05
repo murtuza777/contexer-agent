@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -28,7 +29,22 @@ _OLD_GITIGNORES = ("/*\n!/.gitignore\n!/contracts/\n",)
 
 
 class ContractError(Exception):
-    """A contract could not be found, read or written."""
+    """A contract could not be found, read or written.
+
+    Its text is one sentence for the person whose file it is: which file, where in it, what is there and
+    what can be. Every command says it as it is, so nothing of the library that found the problem is in it.
+    """
+
+    # What to do about it, said after the error by a command that stops on one.
+    next_step = "correct the file, or remove it if it is not a contract of this project, then run the command again."
+
+
+class _NoSuchContract(ContractError):
+    next_step = "`contexer contract list` shows the contracts of this project."
+
+
+class _NotAFolder(ContractError):
+    next_step = "move or rename that file: Contexer keeps the project's contracts and runs in a folder of that name."
 
 
 # Who approved, when the checks were approved by --yes and no person read them. Shown wherever the approval is.
@@ -49,10 +65,26 @@ class ContractStore:
     def exists(self, contract_id: str) -> bool:
         return self.path_for(contract_id).is_file()
 
+    # Above ``list``: below it, ``list[...]`` in a signature would name the method.
+    def readable(self) -> tuple[list[Contract], list[ContractError]]:
+        """The contracts that can be read, and why each of the others cannot: for a command that shows both."""
+        contracts: list[Contract] = []
+        problems: list[ContractError] = []
+        for path in self._files():
+            try:
+                contracts.append(self._read(path))
+            except ContractError as exc:
+                problems.append(exc)
+        return contracts, problems
+
+    def _files(self) -> list[Path]:
+        for folder in (self.contexer_dir, self.root):
+            _must_be_a_folder(folder)
+        return sorted(self.root.glob("*.json")) if self.root.is_dir() else []
+
     def list(self) -> list[Contract]:
-        if not self.root.is_dir():
-            return []
-        return [self._read(path) for path in sorted(self.root.glob("*.json"))]
+        """Every contract of the project. One that cannot be read is an error: a gate that left it out would pass without it."""
+        return [self._read(path) for path in self._files()]
 
     def load(self, ref: str) -> Contract:
         """Load by id, or by a path to a contract file."""
@@ -65,8 +97,8 @@ class ContractStore:
             return candidate
         path = self.path_for(ref)
         if not path.is_file():
-            known = ", ".join(c.id for c in self.list()) or "none"
-            raise ContractError(f"No contract '{ref}' in {self.root} (known: {known})")
+            known = ", ".join(c.id for c in self.readable()[0]) or "none"
+            raise _NoSuchContract(f"No contract '{ref}' in {self.root} (known: {known})")
         return path
 
     def save(self, contract: Contract) -> Path:
@@ -93,10 +125,17 @@ class ContractStore:
         return contract
 
     def _read(self, path: Path) -> Contract:
+        data: Any = None
         try:
-            contract = Contract.model_validate(json.loads(path.read_text(encoding="utf-8")))
-        except (OSError, json.JSONDecodeError, ValidationError) as exc:
-            raise ContractError(f"Invalid contract file {path}: {exc}") from exc
+            data = json.loads(path.read_text(encoding="utf-8"))
+            contract = Contract.model_validate(data)
+        except OSError as exc:
+            raise ContractError(f"Invalid contract file {path}: it could not be read ({exc.strerror or exc})") from exc
+        except json.JSONDecodeError as exc:
+            why = f"it is not valid JSON at line {exc.lineno}, column {exc.colno} ({_lower_first(exc.msg)})"
+            raise ContractError(f"Invalid contract file {path}: {why}. A file that stops there was cut off") from exc
+        except ValidationError as exc:
+            raise ContractError(f"Invalid contract file {path}: {_problems(exc, data)}") from exc
         if contract.id != path.stem and path.resolve().parent == self.root:
             raise ContractError(f"Invalid contract file {path}: {_not_its_file_name(contract.id, path)}")
         return contract
@@ -104,6 +143,64 @@ class ContractStore:
 
 def _write(contract: Contract, path: Path) -> None:
     path.write_text(json.dumps(contract.to_file_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+# The lists of a contract file, as a person counts what is in them.
+_LISTED = {"criteria": "criterion", "steps": "step", "expect": "expectation", "unchecked": "unchecked sentence", "unobservable": "unobservable part"}
+
+
+def _problems(exc: ValidationError, data: Any) -> str:
+    """What is wrong in a contract file, in the file's own words: ``criterion 1 (add-task), step 2, action: ...``.
+
+    As ``config/project.py`` does for ``contexer.toml``. The library's text counts from 0, names its own
+    classes and error types, and ends with a link to its documentation.
+    """
+    said: list[str] = []
+    for error in exc.errors()[:5]:
+        why = _lower_first(str(error["msg"]).removeprefix("Value error, ")) or "is not valid"
+        given = error.get("input")
+        quotable = isinstance(given, (str, int, float, bool)) and len(str(given)) <= 60
+        said.append(f"{_where(error['loc'], data)}: {why}" + (f" (it is {given!r})" if quotable else ""))
+    more = len(exc.errors()) - len(said)
+    return "; ".join(said) + (f"; and {more} more" if more > 0 else "")
+
+
+def _where(loc: tuple[int | str, ...], data: Any) -> str:
+    """``("criteria", 0, "check", "steps", 1, "action")`` as ``criterion 1 (add-task), step 2, action``."""
+    parts: list[str] = []
+    at = 0
+    while at < len(loc):
+        part = loc[at]
+        number = loc[at + 1] if at + 1 < len(loc) else None
+        if part in _LISTED and isinstance(number, int):
+            name = f"{_LISTED[str(part)]} {number + 1}"
+            if part == "criteria" and at == 0:
+                name += _criterion_id(data, number)
+            parts.append(name)
+            at += 2
+            continue
+        if part != "check":  # a criterion has one check: "criterion 1, step 2" says where
+            parts.append(str(part))
+        at += 1
+    return ", ".join(parts) or "the file"
+
+
+def _criterion_id(data: Any, number: int) -> str:
+    """`` (add-task)`` for the criterion at ``number``, when the file gives it an id: a number alone is hard to find."""
+    try:
+        cid = data["criteria"][number]["id"]
+    except (KeyError, IndexError, TypeError):
+        return ""
+    return f" ({cid})" if isinstance(cid, str) and 0 < len(cid) <= 60 else ""
+
+
+def _lower_first(text: str) -> str:
+    return text[:1].lower() + text[1:]
+
+
+def _must_be_a_folder(path: Path) -> None:
+    if path.exists() and not path.is_dir():
+        raise _NotAFolder(f"{path} is a file, and Contexer needs a folder there")
 
 
 def _not_its_file_name(contract_id: str, path: Path) -> str:
@@ -130,6 +227,7 @@ def _is_an_id(name: str) -> bool:
 def ensure_contexer_dir(project_dir: str | Path) -> Path:
     """Create ``.contexer/`` with its ``.gitignore``; return the directory."""
     root = Path(project_dir).resolve() / CONTEXER_DIR
+    _must_be_a_folder(root)  # mkdir would say FileExistsError, which no command expects
     root.mkdir(parents=True, exist_ok=True)
     gitignore = root / ".gitignore"
     if not gitignore.exists() or gitignore.read_text(encoding="utf-8").replace("\r\n", "\n") in _OLD_GITIGNORES:
