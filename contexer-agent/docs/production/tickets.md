@@ -31,6 +31,7 @@ Not listed: what was fixed on 2026-11-24 ([audit.md](audit.md) §4).
 | I | COST-5, COST-6, COST-7, COST-8, CTX-6, MOD-6, MOD-7, MOD-8, EVAL-4, EVAL-5, REL-12 ([cost.md](cost.md)) |
 | J | AGT-5, AGT-6, AGT-7, SEC-11, REL-13, REL-14, REL-15, REL-16, REL-17, REL-18, DX-6, DX-7; open: CLN-2 ([field test](field-test-2026-12-02.md)) |
 | K | DX-8, MOD-9, DX-9, DX-10; open: MOD-10 (first setup as a new user, 2026-12-03) |
+| L | REL-21, REL-22, REL-23, SEC-12, DX-13; open: the rest of GitHub issues 155 to 180 (five audits, 2026-12-04) |
 
 Critical path: SEC-1 → SEC-2 → SEC-4 → REL-1 → REL-3 → REL-5 → INT-1 →
 INT-2 → DX-1 → DX-3 → DOC-1 → REL-11. BRIEF-1 runs beside INT-1.
@@ -1987,3 +1988,78 @@ asking why there are two or three models to choose.
 - **Not done.** A model that does not answer because the connection
   dropped is still one more question (DX-8), not a silent retry. HTTP
   5xx answers at the key step are not retried.
+
+## Milestone L: what five audits and a first real run found (2026-12-04 and 05)
+
+Raised as GitHub issues 155 to 184. The ones that are built have a section here; the open ones are described in
+their issues.
+
+### REL-21 Ctrl+C in the terminal does not end the snapshot store's git
+- **Type.** Reliability. **Priority.** P1. **Effort.** S.
+- **Problem.** A terminal sends Ctrl+C to every process on its console. Contexer's handler took the press, but
+  the snapshot store's `git read-tree -u --reset` died with it: a real console Ctrl+C during a restore of 3,000
+  files gave `SnapshotError`, 729 files put back and 2,271 left as the attempt wrote them. The hand-off's git
+  had the same shape.
+- **Built 2026-12-05.** `procutil.outside_ctrl_c` (a process group of its own on Windows, a session of its own
+  on POSIX) and `procutil.run_to_the_end`, used by `ShadowRepo._git` and by the hand-off's git in the checkout.
+  Where the press raises `KeyboardInterrupt`, it is raised once the command has ended, so `subprocess.run` does
+  not kill a git that holds `index.lock`. Tests in `tests/test_ctrl_c_shield.py`: the arguments at both call
+  sites for each system, and on Windows a real console Ctrl+C during a restore with every file put back.
+- **Not done.** Push and `ls-remote` stay on the terminal on purpose (ssh may ask for a passphrase there; a push
+  cut short loses nothing). On POSIX a commit hook or ssh-key signing that reads the terminal now fails fast.
+  No real SIGINT test on POSIX.
+
+### SEC-12 What the repository above a project ignores is not snapshotted, sent to a model or committed
+- **Type.** Security. **Priority.** P1. **Effort.** M.
+- **Problem.** The snapshot repository's work tree is the project folder, so only ignore files inside it were
+  read. With `build/`, `*.tsbuildinfo` and `secrets.json` ignored at the top of the repository and the project
+  in `apps/web`, all three were in the run's changed files, the secret's text was in the diff sent to a model,
+  a revert wrote over them, and `--pr` failed at `git add` after `git switch -c`.
+- **Built 2026-12-05.** `ShadowRepo._ignored_by_repository` asks the person's repository at each snapshot
+  (`ls-files --others --ignored --exclude-standard --directory`, 60 seconds at most, no program its settings
+  name) and the answers join the frozen excludes; a folder is left out whole only when a rule names it; a
+  snapshot repository from before forgets those paths once. `hand_off` and `make_patch` leave ignored paths out
+  (`check-ignore`), the note names them, a run whose every change is ignored stops before the branch is made,
+  and a failed `git add` goes back to the base branch. Tests with real git in `tests/test_ignored_above.py`.
+- **Not done.** A run resumed across the upgrade, and `contexer restore` of a run from before it, still see what
+  the old snapshots recorded. On a git that does not list the files of a folder holding only ignored files,
+  that folder is left out whole. No whole `contexer run --pr` in a monorepo was run.
+
+### REL-22 The dev server's readiness check does not take another program's address for the app
+- **Type.** Reliability. **Priority.** P1. **Effort.** M.
+- **Problem.** `appserver/devserver.py` treated any localhost address in the dev server's log as a candidate
+  from the first poll. A proxy target or a second server answered first and `start()` returned it (7.7 s,
+  another program's address, in the audit).
+- **Built 2026-12-05.** The given port is tried alone for `_OWN_PORT_ALONE` (30 s, or half of `ready_timeout`).
+  An announced address is then used only when nothing the server could have started listens on the given port,
+  the words before it do not give it to something else (`_NOT_THE_APP`), and on Windows and Linux a process of
+  the started tree listens there (`appserver/listener.py`, `ProcessTree.contains`). The status line says when
+  it is used. Tests in `tests/test_devserver_address.py` with a stand-in dev server.
+- **Not done.** macOS is not asked who listens. The word list is not complete. A server that really moved now
+  costs 30 s per start. `run_cli.py`'s own `open_app` call passes no status callback.
+
+### REL-23 The time limits on `[app] reset` and on the install end the whole command
+- **Type.** Reliability. **Priority.** P2. **Effort.** S.
+- **Problem.** `appserver/reset.py` and the install in `appserver/devserver.py` used `subprocess.run(timeout=)`
+  on a shell command or npm's launcher. The limit killed that one process; on Windows the real command held the
+  pipe and `communicate()` then had no limit, on POSIX it kept running. A run cancelled during a reset waited
+  for it.
+- **Built 2026-12-05.** `procutil.run_tree`: `spawn_tree`, a bounded read, a kill of the whole tree,
+  `TimeoutExpired` with the output so far. The reset and the install use it; messages unchanged.
+  `VerificationSession.reset_before_each` kills the reset's tree when its wait is cancelled. Tests in
+  `tests/test_reset.py` and `tests/test_devserver.py`.
+- **Not done.** Ctrl+C during an install is not wired to kill it. A reset cancelled before its process is
+  spawned runs to its limit.
+
+### DX-13 Three small files that break quietly are read, or refused with a sentence
+- **Type.** Developer experience. **Priority.** P2. **Effort.** S.
+- **Problem.** A `credentials.toml` with a byte-order mark read as no keys and the next save kept only the new
+  key. A `run.lock` whose process id now belonged to another program refused every run. A `turns.json` written
+  by PowerShell failed with "Unexpected UTF-8 BOM" or a codec error.
+- **Built 2026-12-05.** `config/user.py` reads with `utf-8-sig`; `save_credential` raises `UserConfigError` for
+  a file it cannot read and leaves it as it is; `contexer setup` says so before asking for a key.
+  `checkpoint/lock.py` records the holder's start time and compares it; a lock without it behaves as before.
+  `agents/scripted.py` reads UTF-8 and UTF-16 with a mark and names the file in every error. Tests in
+  `tests/test_byok.py` and `tests/test_run_safety.py`.
+- **Not done.** The "Next" hint for a bad turns file in `cli/run_cli.py` still names `--agent`. `run` and
+  `doctor` do not report an unreadable `credentials.toml`.

@@ -62,6 +62,40 @@ Found by a first real run on someone's own project, on 2026-12-05.
   Tried on fakes built from OpenCode 1.4.3's source, not on a live silent model (`#181`).
 - A file changed by a patch (`apply_patch`, how the gpt-5 family edits in OpenCode) is named in the run's
   activity and counted, instead of a bare "Edit".
+- **Ctrl+C in the terminal no longer cuts short the git that puts your files back.** A terminal sends Ctrl+C
+  to every process it started, so the snapshot store's git died with the press even though Contexer's own
+  handler took it: in a restore of 3,000 files, 729 were put back and 2,271 were left as the attempt wrote
+  them. That git, and the hand-off's git in your checkout, are now started outside the terminal's Ctrl+C,
+  and a press that stops the program is acted on once the running git command has ended. A push stays on
+  the terminal, where ssh can still ask for a passphrase (`REL-21`).
+- **In a project that is a folder of a larger repository, what that repository ignores is no longer
+  snapshotted, sent to a model or committed.** The snapshot store read only the ignore files inside the
+  project folder, so a `.gitignore` at the top of the repository and its `.git/info/exclude` were never
+  seen: a build folder and a local secrets file were in the run's diff, went to the Reviewer and the
+  Diagnoser with it, and `--pr` then failed at `git add`, leaving the checkout on `contexer/<id>` with half
+  of the change staged. Each snapshot now asks your repository what it ignores; the hand-over leaves such
+  files out and names them, and goes back to the base branch when it fails before the commit (`SEC-12`).
+- **An address in the dev server's log is no longer taken for the app.** Contexer read every localhost
+  address the dev server printed as a place the app might be, so a line such as
+  `[proxy] /api -> http://localhost:8000`, or an API or database tool started beside the app, answered
+  first and every check ran against that program. The port the dev server was given is now tried alone for
+  30 seconds; after that an address from the log is used only when nothing listens on the given port, its
+  line does not give it to something else, and (on Windows and Linux) a process the dev server started is
+  the one listening there. A dev server that really moved to another port is still found, and the run says
+  which address it uses (`REL-22`).
+- **The time limits on `[app] reset` and on the dependency install are real limits.** Both ran through a
+  shell or npm's launcher, and the limit ended only that first process: on Windows the real command kept
+  the output open and Contexer then waited for it with no limit (a 3 s limit answered after 20 s), and on
+  Linux and macOS the command went on behind the run and changed the app's data under the next checks. The
+  limit now ends everything the command started, and a run stopped during a reset ends the reset too
+  (`REL-23`).
+- **Three small files that broke quietly are now read, or refused with a sentence.** A `credentials.toml`
+  saved by Windows PowerShell with a byte-order mark read as no keys, and the next `contexer setup` wrote
+  it again with only the new key; it is read now, and a file Contexer cannot read is never written over:
+  setup names the file and the problem and stops. A `run.lock` left by a killed run refused every run once
+  its process id belonged to another program; the lock now records when its process started. A
+  `turns.json` for `--agent scripted` written by PowerShell (a byte-order mark, or UTF-16) failed with a
+  codec error; it is read now, and its errors name the file (`DX-13`).
 
 ## 0.9.0 — 2026-12-04
 
