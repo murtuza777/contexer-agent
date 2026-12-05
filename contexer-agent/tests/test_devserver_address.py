@@ -40,17 +40,16 @@ parser.add_argument("--own-after", type=float, default=0.0)  # seconds until its
 parser.add_argument("--warm", type=float, default=0.0)       # seconds its own port answers 503 once it is open
 parser.add_argument("--sidecar", action="store_true")        # it serves the other port itself, as a second server
 parser.add_argument("--move", action="store_true")           # it serves the app on the other port, not on its own
-parser.add_argument("--api", action="store_true")            # its own port is an API: it answers 404 there, at once
 args = parser.parse_args()
 
 
-def serve(port, body, warm=0.0, status=200):
+def serve(port, body, warm=0.0):
     ready_at = time.monotonic() + warm
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             data = body.encode()
-            self.send_response(status if time.monotonic() >= ready_at else 503)
+            self.send_response(200 if time.monotonic() >= ready_at else 503)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -62,15 +61,13 @@ def serve(port, body, warm=0.0, status=200):
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
-if args.api:
-    serve(args.port, "Cannot GET /", status=404)
 if args.sidecar:
     serve(args.other, "SIDECAR")
 if args.move:
     serve(args.other, "THE APP")
 for line in args.say.format(port=args.port, other=args.other).split("|"):
     print(line, flush=True)
-if args.own_after >= 0 and not args.move and not args.api:
+if args.own_after >= 0 and not args.move:
     time.sleep(args.own_after)
     serve(args.port, "THE APP", args.warm)
     print("compiled", flush=True)
@@ -111,7 +108,6 @@ def _stand_in(tmp_path: Path, other: int, *flags: str, ready_timeout: float = 60
         display="npm run dev",
         port=port,
         cwd=tmp_path,
-        env={"PYTHONIOENCODING": "utf-8"},  # it prints Vite's arrow, which a Windows pipe cannot take otherwise
         ready_timeout=ready_timeout,
     )
     return DevServer(plan, on_status=said.append), said
@@ -161,38 +157,6 @@ def test_a_dev_server_that_moved_to_another_port_is_found_and_the_run_says_so(tm
         assert httpx.URL(url).port == moved
         assert httpx.get(url).text == "THE APP"
         assert len(said) == 2 and str(server.plan.port) in said[1] and url in said[1], said
-    finally:
-        server.stop()
-
-
-def test_a_command_whose_api_takes_the_given_port_is_found_at_the_app_it_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``npm run dev`` runs an API and Vite together. The API reads PORT and answers ``GET /`` with 404; Vite
-    says where the app is. The 404 counted as "the app is building on its port", the address in the log was
-    never tried, and the start ended "did not answer" with the app's own address in the log beside it."""
-    monkeypatch.setattr(devserver, "_OWN_PORT_ALONE", 1.0)
-    front = free_port()
-    server, said = _stand_in(
-        tmp_path, front, "--move", "--api", "--say", "[server] listening on port {port}|[client]   ➜  Local:   http://localhost:{other}/"
-    )
-    try:
-        url = server.start()
-        assert httpx.URL(url).port == front
-        assert httpx.get(url).text == "THE APP"
-        assert len(said) == 2 and str(server.plan.port) in said[1] and url in said[1], said
-    finally:
-        server.stop()
-
-
-def test_a_given_port_with_no_page_does_not_make_a_proxy_target_the_app(
-    tmp_path: Path, someone_else: int, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The 404 lets an address from the log stand in. What its line says, and who listens there, still decide which."""
-    monkeypatch.setattr(devserver, "_OWN_PORT_ALONE", 0.5)
-    server, said = _stand_in(tmp_path, someone_else, "--api", "--say", "[proxy] /api -> http://localhost:{other}", ready_timeout=8)
-    try:
-        with pytest.raises(DevServerError, match=f"did not answer on port {server.plan.port}"):
-            server.start()
-        assert len(said) == 1
     finally:
         server.stop()
 

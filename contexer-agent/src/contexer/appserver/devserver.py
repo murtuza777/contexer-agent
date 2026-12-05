@@ -49,8 +49,6 @@ _NOT_THE_APP = re.compile(
 # within half a minute; until then an address in the log is more likely another program's than the app's.
 # A dev server that really moved to another port costs this wait once per start, so it is not longer.
 _OWN_PORT_ALONE = 30.0
-# What a port says when it does not answer as ready (`DevServer._answering`).
-_CLOSED, _BUILDING, _NO_PAGE = "closed", "building", "no page"
 _READY_STATUSES = set(range(200, 400)) | {400, 401, 402, 403}
 _LOG_LINES = 400
 _INSTALL_TIMEOUT = 900.0
@@ -206,19 +204,10 @@ class DevServer:
         points, and where the API or the database tool it starts beside the app listens; such an address
         answered first and was taken for the app, and the checks ran against another program. So an
         address the log names is tried only when all of this holds: the port the server was given has been
-        tried alone for a while (``_OWN_PORT_ALONE``); the app is not building on that port; its line does
-        not give it to something else (``_announced_ports``); and where the system can say, a process of
-        the started tree is the one that listens there (``appserver/listener.py``). The run is told when
-        it is used.
-
-        What the given port says decides "building". It took the connection and has not answered, or it
-        answers 5xx: the app is there and not ready, and it is waited for however long it takes. It
-        answers the ready path with a 4xx outside the ready set (404, 405): whatever listens there has
-        answered, and it has no page. That is the API of a command that starts an API and a front end
-        together, where the API takes ``PORT`` and the front end says in the log where it is. It can
-        also be an app whose files are not in place yet, which is why it still gets the wait and is still
-        asked first on every round. An app on the given port whose only page is somewhere else has to say
-        so with ``[app] ready_path``: without that its 404 cannot be told from an API's.
+        tried alone for a while (``_OWN_PORT_ALONE``); nothing the server could have started listens on
+        that port (an app that listens and is still building is waited for); its line does not give it to
+        something else (``_announced_ports``); and where the system can say, a process of the started
+        tree is the one that listens there (``appserver/listener.py``). The run is told when it is used.
         """
         started = time.monotonic()
         deadline = started + self.plan.ready_timeout
@@ -234,11 +223,11 @@ class DevServer:
                     raise DevServerError(
                         f"`{self.plan.display}` exited with code {code} before it was ready", self.log_tail()
                     )
-                base, port_says = self._answering(client, self.plan.port, path)
+                base, listening = self._answering(client, self.plan.port, path)
                 if base is not None:
                     return self._settled(client, base, path)
                 # Another program can take the port in the moment after it was seen free: then it is not the app's.
-                if time.monotonic() >= alone_until and (port_says != _BUILDING or self._ours(self.plan.port) is False):
+                if time.monotonic() >= alone_until and (not listening or self._ours(self.plan.port) is False):
                     moved = self._moved(client, path)
                     if moved is not None:
                         return moved
@@ -248,32 +237,24 @@ class DevServer:
             self.log_tail(),
         )
 
-    def _answering(self, client: httpx.Client, port: int, path: str) -> tuple[str | None, str]:
-        """The address on ``port`` that answers as ready, if one does, and else what the port says.
-
-        ``_CLOSED``: nothing takes a connection. ``_BUILDING``: it took one and has not answered, or it
-        answers 5xx. ``_NO_PAGE``: it answers, and not with a page (a 4xx outside the ready set). When the
-        names of this machine differ, building wins: that is the answer that waits.
-        """
-        says = _CLOSED
+    def _answering(self, client: httpx.Client, port: int, path: str) -> tuple[str | None, bool]:
+        """The address on ``port`` that answers as ready, if one does, and whether anything listens there at all."""
+        listening = False
         for base in self._bases(port):
             try:
                 response = client.get(base.rstrip("/") + path)
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 continue
             except httpx.HTTPError:
-                says = _BUILDING  # it took the connection and has no answer yet
+                listening = True  # it took the connection and has no answer yet: it is building
                 continue
             if response.status_code in _READY_STATUSES:
-                return base, _BUILDING
-            if response.status_code >= 500:
-                says = _BUILDING
-            elif says == _CLOSED:
-                says = _NO_PAGE
-        return None, says
+                return base, True
+            listening = True
+        return None, listening
 
     def _moved(self, client: httpx.Client, path: str) -> str | None:
-        """The address of an app that is not on the port its command was given, when the log names one that answers."""
+        """The address of a dev server that is not on the port it was given, when its log names one that answers."""
         for port in self._announced_ports():
             if self._ours(port) is False:
                 continue  # another program listens there
@@ -281,7 +262,7 @@ class DevServer:
             if base is not None:
                 url = self._settled(client, base, path)
                 self.on_status(
-                    f"`{self.plan.display}` does not serve the app on port {self.plan.port}, the port it was given. "
+                    f"`{self.plan.display}` is not on port {self.plan.port}, the port it was given. "
                     f"Its log names {url} and the app answers there, so the run uses that address"
                 )
                 return url
