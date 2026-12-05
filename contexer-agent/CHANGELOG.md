@@ -24,6 +24,8 @@ Two reviewers read all of it before the release; what they found is fixed and sa
 
 ### Changed
 
+- **Contexer is described as an autonomous agent harness for coding agents that owns "done"**, in the
+  README, on PyPI and in `contexer --help`, not as an engineer.
 - **Contexer is licensed under the Apache License 2.0, not MIT.** Apache 2.0 adds an express patent grant
   from every contributor and says how contributions are licensed. Releases up to 0.9.0 stay available under
   MIT. A `NOTICE` file is added at the root and in the package, and the wheel carries it with `LICENSE`.
