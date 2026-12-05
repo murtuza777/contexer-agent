@@ -115,6 +115,10 @@ class OpenCodeAgent(CodingAgentAdapter):
                     status="failed",
                     session_id=session_id,
                     error=_stopped_silent(f"{self.provider}/{self.model_id}", quiet, tools.error, tools.waiting),
+                    stopped_early=(
+                        "it was waiting for a permission nobody could give" if tools.waiting
+                        else f"its model sent nothing for {span(quiet)}"
+                    ),  # fmt: skip
                     duration_seconds=time.monotonic() - started,
                     tool_calls=tools.count,
                     tokens=tools.tokens,

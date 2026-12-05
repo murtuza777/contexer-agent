@@ -28,6 +28,7 @@ from contexer.llm.chat import clean_error
 from contexer.observer.browser import browser_problem
 from contexer.observer.models import BrowserObservation
 from contexer.observer.playwright import PlaywrightObserver
+from contexer.procutil import ProcessTree
 from contexer.verification.checks import allow_secret_names
 from contexer.verification.runner import SignInError
 from contexer.verification.verifier import Verifier
@@ -158,7 +159,15 @@ class VerificationSession:
                 return unknown_data(data, self.data)
             if not template:
                 return None
-            return await asyncio.to_thread(run_reset, reset_command(template, app.url), self.project_dir, self._app_env)
+            started: list[ProcessTree] = []
+            try:
+                return await asyncio.to_thread(
+                    run_reset, reset_command(template, app.url), self.project_dir, self._app_env, started=started
+                )
+            except asyncio.CancelledError:
+                for tree in started:  # Ctrl+C: otherwise the worker thread, and the process, wait for the command
+                    tree.kill(grace=0)
+                raise
 
         return reset
 

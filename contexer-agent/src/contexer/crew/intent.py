@@ -37,7 +37,7 @@ from urllib.parse import urlsplit
 from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, Field, ValidationError
 
-from contexer.contract.coverage import hollow_checks, normalised, unchecked_sentences
+from contexer.contract.coverage import hollow_checks, normalised, repeated_smoke_checks, unchecked_sentences
 from contexer.contract.models import Unchecked, Unobservable, slugify
 from contexer.crew.base import AgentResult, AgentSpec, AgentStatus, run_agent
 from contexer.crew.budget import Budget
@@ -319,9 +319,14 @@ def _why_hollow(check: SavedCheck, why: str) -> str:
 
 
 def _without_hollow(checks: list[SavedCheck], aside: dict[str, str]) -> list[SavedCheck]:
-    """``checks`` without the hollow ones. ``aside`` (id -> description) gains each of them, and loses a check that is real now."""
+    """``checks`` without the hollow ones. ``aside`` (id -> description) gains each of them, and loses a check that is real now.
+
+    A second smoke check of the same page load goes too, and is not set aside: the first one proves what it claims.
+    """
     still = _hollow(checks)
-    kept = [c for c in checks if c.id not in still]
+    drafts = [c for c in checks if c.source != "confirmed" and c.id not in still]
+    repeats = {drafts[position].id for position in repeated_smoke_checks([(c.description, c.check) for c in drafts])}
+    kept = [c for c in checks if c.id not in still and c.id not in repeats]
     for check in kept:
         aside.pop(check.id, None)
     aside.update({check_id: check.description for check_id, (check, _why) in still.items()})

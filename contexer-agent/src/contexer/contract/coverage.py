@@ -78,14 +78,26 @@ def unchecked_sentences(goal: str, checks: Iterable[Check | None]) -> list[str]:
     return [sentence for sentence in quoted_sentences(goal) if not any(sentence in text for text in required)]
 
 
-# What a description must name for a check that expects only ``no_errors`` to be a check of that description.
-_SAYS_NO_ERRORS = re.compile(
-    r"\b(?:errors?|exceptions?|crash(?:es|ed|ing)?|throws?|thrown|loads?|loaded|loading|renders?|rendered|rendering)\b", re.IGNORECASE
+# What a description of a bare page load must be about, for that load to be a check of it: an error, or the
+# page coming up. An error is named by a word of its own or inside a name such as TypeError.
+_AN_ERROR = (
+    r"\b(?:\w*(?:errors?|exceptions?)|crash(?:es|ed|ing)?|throw(?:s|n|ing)?|threw|fail(?:s|ed|ing|ures?)?"
+    r"|break(?:s|ing)?|brok(?:e|en)|warnings?|uncaught)\b"
 )
-ONLY_NO_ERRORS = "it expects only no_errors, which shows that the page raised no error and nothing of what its description says"
-SAME_SMOKE_CHECK = (
-    "it is the same page load expecting no_errors as an earlier check, under a different description: one page load "
-    "is one smoke check, whatever it is called"
+# The page coming up is something the page does ("the dashboard loads", "loads without errors"), not something
+# done to a thing or from a place ("renders the leaked key", "are loaded from the environment").
+_COMES_UP = (
+    r"\b(?:load(?:s|ed|ing)?|render(?:s|ed|ing)?|open(?:s|ed|ing)?|work(?:s|ed|ing)?)\b"
+    r"(?!\s+(?:the|a|an|its|their|his|her|my|our|your|this|that|these|those|all|each|every|some|from|by|into|via|through|out|of)\b)"
+)
+_ABOUT = re.compile(f"{_AN_ERROR}|{_COMES_UP}", re.IGNORECASE)
+# Where one claim of a description ends and the next begins.
+_CLAIMS = re.compile(r"[.;!?](?:\s+|$)|,|\band\b|\bbut\b", re.IGNORECASE)
+# A piece this short beside a claim is a name in a list ("Home, About and Contact pages load"), not a claim.
+_FRAGMENT_WORDS = 3
+ONLY_NO_ERRORS = (
+    "it only opens a page and expects no_errors, which shows that the page loads and raises no error, and nothing "
+    "of what its description says"
 )
 SAME_PAGE_LOAD = (
     "it is the same page load with the same expectations as every other check, under a different description: one "
@@ -98,57 +110,84 @@ def only_no_errors(check: Check) -> bool:
     return all(expectation.kind == "no_errors" for expectation in check.expect)
 
 
+def smoke_check(check: Check) -> bool:
+    """True when ``check`` is a bare page load that expects only ``no_errors``.
+
+    A check whose steps act on the page (fill, click, press, select, upload and the like) is not one, whatever
+    it expects: with ``no_errors`` it observes that the flow can be performed and raises no error. A crash the
+    Tester found is such a check (``browser/freeze.py``), and it fails before the fix and passes after.
+    """
+    return only_no_errors(check) and _only_loads(check)
+
+
 def observes_nothing(checks: Iterable[Check | None]) -> bool:
-    """True when none of ``checks`` expects more than the absence of errors. True for no checks at all."""
-    return all(check is None or only_no_errors(check) for check in checks)
+    """True when no check of ``checks`` does more than load a page and expect no errors. True for no checks at all."""
+    return all(check is None or smoke_check(check) for check in checks)
+
+
+def about_loading_or_errors(description: str) -> bool:
+    """True when ``description`` says what a bare page load expecting ``no_errors`` shows, and claims nothing else.
+
+    It is read claim by claim (split at a full stop, a comma, "and", "but"). One claim at least must be about
+    an error (error, exception, crash, throw, fail, break, warning, uncaught, or a name such as TypeError) or
+    about the page coming up (load, render, open, work, as what the page does: not followed by an object or
+    by "from", "by", "into"). Every other claim must be a fragment of at most three words, as the names in
+    "Home, About and Contact pages load" are.
+
+    A word list cannot read a sentence, and where it must err it lets an honest check through:
+
+    * caught: "The API key is rotated and the app loads" (a second claim), "Secrets are loaded from the
+      environment" and "Git history no longer renders the leaked key" (not the page coming up), "Credentials
+      are rotated, without errors." (the first claim is about something else);
+    * not caught: one claim about something else that is worded as working or as free of errors ("Secret
+      scanning works", "Credentials are rotated without errors"), which reads the same to code as "The
+      dashboard works" and "The page is loaded without errors". Such a check is offered as a smoke check under
+      that description, for a person to read before approving.
+    """
+    claims = [claim.strip() for claim in _CLAIMS.split(description) if claim.strip()]
+    about = [bool(_ABOUT.search(claim)) for claim in claims]
+    return any(about) and all(said or len(claim.split()) <= _FRAGMENT_WORDS for claim, said in zip(claims, about))
 
 
 def hollow_checks(described: Sequence[tuple[str, Check | None]]) -> dict[int, str]:
     """The hollow checks of one contract: the position of each in ``described``, and why it is hollow.
 
     ``described`` is every criterion of the contract as (description, check). A check is hollow when
-    nothing in it observes what its description claims, in the senses code can decide with no model:
+    nothing in it observes what its description claims, in the senses code can decide with no model.
+    Only a bare page load can be hollow: a check with no step that acts on an element or presses a key.
 
-    1. Every expectation it has is ``no_errors`` (or it has none), whatever its steps are, and its
-       description does not say that this is what it checks. ``no_errors`` shows that the page loaded
-       and raised no exception and logged no error. A description says so when it names an error, an
-       exception, a crash, something thrown, or the page loading or rendering: "The app loads without
-       console errors" over such a check is an honest smoke check and is kept. "Credentials are
-       rotated" over the same check is hollow.
-    2. It is an honest smoke check by rule 1, it only loads a page (no step acts on an element), and
-       an earlier check of the contract is the same check under a different description. One page
-       load is one smoke check: the first is kept, and calling the others "... without errors" does
-       not make them checks. Smoke checks that load different pages are all kept.
-    3. Leaving the smoke checks aside, the contract has two or more checks, every one of them is the
-       same page load (the same check, with no step that acts on an element), and their descriptions
-       differ. One observation cannot prove several different claims, and code cannot say which of
-       them it proves, so it counts for none.
+    1. It is a bare page load, every expectation it has is ``no_errors`` (or it has none), and its
+       description is not about the page loading or about errors (``about_loading_or_errors`` says what
+       that means and what it cannot catch). "The app loads without console errors" over such a check
+       is an honest smoke check and is kept. "Credentials are rotated" over the same check is hollow.
+    2. Leaving the smoke checks aside, the contract has two or more checks, every one of them is the
+       same bare page load (the same steps, expectations, signed in or out, and starting data), and
+       their descriptions differ in more than case or spacing. One observation cannot prove several
+       different claims, and code cannot say which of them it proves, so it counts for none.
 
-    "The same check" is the same steps, expectations, signed in or out, and starting data. Descriptions
-    that differ only in case or spacing are one description said twice, not two claims.
+    Never hollow, whatever its description says:
 
-    Not hollow: a criterion with no check (one a person judges; it claims no proof), and checks that
-    share steps which act on the page. Two behaviours of one flow ("Adding a task shows it", "Clicking
-    Add works") are often drafted with the same fill, click and expectation, and that flow observes both.
+    * a check with a step that acts on the page. With ``no_errors`` alone it still observes that the
+      flow can be performed and raises no error: a crash found by ``contexer test`` is such a check;
+    * checks that share steps which act on the page. Two behaviours of one flow are often drafted with
+      the same fill, click and expectation, and that flow observes both;
+    * a second honest smoke check of the same page load. It is a repeat (``repeated_smoke_checks``):
+      where checks are drafted it is dropped, and it is not a part of the goal that was left out;
+    * a criterion with no check (one a person judges): it claims no proof.
 
     Seen in a real run: a goal about git history, rotated credentials and secret scanning came back as
     three checks that each opened "/" and expected ``no_errors``. On a running app, a turn that changed
     nothing would have ended "3 of 3 checks proven".
     """
     found: dict[int, str] = {}
-    smoke: list[int] = []
     others: list[int] = []
     for position, (description, check) in enumerate(described):
         if check is None:
             continue
-        if not only_no_errors(check):
+        if not smoke_check(check):
             others.append(position)
-        elif not _SAYS_NO_ERRORS.search(description):
+        elif not about_loading_or_errors(description):
             found[position] = ONLY_NO_ERRORS
-        elif _only_loads(check) and any(_same_load_other_words(described[earlier], described[position]) for earlier in smoke):
-            found[position] = SAME_SMOKE_CHECK
-        else:
-            smoke.append(position)
     if len(others) >= 2:
         first = described[others[0]]
         same = all(described[position][1] == first[1] for position in others)
@@ -157,9 +196,29 @@ def hollow_checks(described: Sequence[tuple[str, Check | None]]) -> dict[int, st
     return found
 
 
+def repeated_smoke_checks(described: Sequence[tuple[str, Check | None]]) -> list[int]:
+    """The positions of the honest smoke checks that load the same page as an earlier one, in other words.
+
+    One page load is one smoke check. "The home page loads without uncaught exceptions" and "No console
+    errors are logged on the home page" over the same load are one claim said twice, and the first check
+    proves it: the second is dropped where checks are drafted, and is never listed as not checked.
+    """
+    hollow = hollow_checks(described)
+    kept: list[int] = []
+    repeats: list[int] = []
+    for position, (_description, check) in enumerate(described):
+        if check is None or position in hollow or not smoke_check(check):
+            continue
+        if any(_same_load_other_words(described[earlier], described[position]) for earlier in kept):
+            repeats.append(position)
+        else:
+            kept.append(position)
+    return repeats
+
+
 def _only_loads(check: Check) -> bool:
-    """True when no step of ``check`` acts on an element of the page: it opens a page, waits, or does nothing."""
-    return all(step.target is None for step in check.steps)
+    """True when no step of ``check`` acts on the page: it opens a page, waits, asks the app over HTTP, or does nothing."""
+    return all(step.target is None and step.action != "press" for step in check.steps)
 
 
 def _same_load_other_words(a: tuple[str, Check | None], b: tuple[str, Check | None]) -> bool:
