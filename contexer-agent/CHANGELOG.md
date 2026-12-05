@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.2 — 2026-12-06
+
 From two audits of 2026-12-04: a newcomer's first hour, and mistakes in a project's own files.
 
 ### Added
