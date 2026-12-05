@@ -44,7 +44,7 @@ contexer init --agent claude-code     # or: codex, opencode
 | It adds | What that does |
 | --- | --- |
 | An MCP server (`contexer mcp`) | The agent can read the approved checks and have them replayed in a browser |
-| A stop hook | The agent cannot end its turn while an approved check fails (Claude Code and Codex; OpenCode has no hook that can refuse a stop) |
+| A stop hook | The agent cannot end its turn while an approved check fails (Claude Code and Codex; in OpenCode, which has no hook that can refuse a stop, a plugin replays the checks when the session goes idle and sends a failure back as the next prompt) |
 | Instructions | When to call Contexer, and that it may not edit the checks |
 
 No tool lets the agent approve, edit or skip a check. Approval stays with
@@ -53,7 +53,8 @@ you, in a terminal.
 ### Let Contexer drive the agent
 
 ```bash
-contexer setup                 # your own model key, tested with one real request
+contexer setup                 # your own model key, tested with one real request;
+                               # or no key at all: --provider claude-code uses your Claude Code login
 contexer run "Users can add a task and complete it, and the count updates"
 ```
 
@@ -173,7 +174,7 @@ Version 0.9.1, with about 2,300 tests and CI on Linux, macOS and Windows.
 - **Coding agents:** Claude Code, Codex and OpenCode, started by Contexer or
   calling it through MCP.
 - **Contexer's own agents:** Intent, Planner, Tester, Challenger, Triage,
-  Diagnoser and Reviewer, on any of 15 model providers with your key. All
+  Diagnoser and Reviewer, on any of 16 model providers with your key. All
   are read-only, and none decides whether the work is done. With no model
   configured, fixed rules decide each next step and a run still works.
 - **Your app:** static files, Vite, Next.js, or a start command in
@@ -186,8 +187,8 @@ Version 0.9.1, with about 2,300 tests and CI on Linux, macOS and Windows.
 What is not proven yet:
 
 - **Web apps only**, in Chromium. No visual-design checks.
-- **Set up inside an agent was run in Claude Code only**, not in Codex or
-  OpenCode.
+- **Set up inside an agent was run in Claude Code, and once in OpenCode**
+  (1.4.3, one model, one fixture); not in Codex.
 - **The two-job issue workflow has not been run on GitHub.**
 - **Two models have been tried for Contexer's own agents:** `gpt-5.4` on the
   benchmark, and the open DeepSeek V4.1 Flash on a real app, where it also
