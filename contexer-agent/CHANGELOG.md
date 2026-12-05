@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Fixed
+
+- **An address in the dev server's log is no longer taken for the app.** Contexer read every localhost
+  address the dev server printed as a place the app might be, so a line such as
+  `[proxy] /api -> http://localhost:8000`, or an API or database tool started beside the app, answered
+  first and every check ran against that program. The port the dev server was given is now tried alone for
+  30 seconds; after that an address from the log is used only when the app is not building on the given
+  port, its line does not give it to something else, and (on Windows and Linux) a process the dev server
+  started is the one listening there. A start command whose API takes the given port and answers "not
+  found" there is found at the address its front end prints; a server that ignores its port and calls
+  itself an API or a backend is still found, as the last resort; and the run says which address it uses.
+  On Linux and macOS a time limit also ends a process that handles SIGTERM after its shell has exited
+  (`REL-22`, `REL-23`).
+
 ## 0.9.1 — 2026-12-05
 
 Found by a first real run on someone's own project on 2026-12-05, and by a reliability audit the day before.

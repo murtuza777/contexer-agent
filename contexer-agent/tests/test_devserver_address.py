@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import http.server
 import socket
+import socketserver
 import sys
 import threading
 from collections.abc import Iterator
@@ -30,7 +31,15 @@ CAN_ASK = sys.platform == "win32" or sys.platform.startswith("linux")
 
 # Stands for a dev server. It is given the port Contexer chose and one other port, and does what the flags say.
 STAND_IN = r"""
-import argparse, http.server, sys, threading, time
+import argparse, http.server, socketserver, sys, threading, time
+
+
+class Quick(http.server.ThreadingHTTPServer):
+    # HTTPServer.server_bind looks the machine's own name up, which took about 30 s on a macOS runner: the
+    # port then opened half a minute after the script said it would, and the timings of these tests were gone.
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 parser = argparse.ArgumentParser()
 parser.add_argument("port", type=int)
@@ -58,7 +67,7 @@ def serve(port, body, warm=0.0, status=200):
         def log_message(self, *a):
             return
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = Quick(("127.0.0.1", port), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
@@ -90,10 +99,18 @@ class _SomeoneElse(http.server.BaseHTTPRequestHandler):
         return
 
 
+class _Quick(http.server.ThreadingHTTPServer):
+    """Opens its port without looking the machine's own name up (see ``Quick`` in the stand-in)."""
+
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 @pytest.fixture
 def someone_else() -> Iterator[int]:
     """Another program on this machine that answers every request: the port it listens on."""
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SomeoneElse)
+    server = _Quick(("127.0.0.1", 0), _SomeoneElse)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         yield server.server_address[1]
