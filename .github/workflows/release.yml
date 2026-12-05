@@ -16,7 +16,7 @@
 #
 # Publishing uses PyPI trusted publishing: no token is stored anywhere. Once, on pypi.org
 # (Account settings > Publishing > Add a new pending publisher), register:
-#   PyPI project name: contexer-agent   Owner: murtuza777   Repository: contexer-agent
+#   PyPI project name: contexer-agent   Owner: contexer-agent   Repository: contexer-agent
 #   Workflow name: release.yml          Environment: pypi
 # Then: git tag v0.6.0 && git push origin v0.6.0   (the tag must equal the version in pyproject.toml)
 name: Release

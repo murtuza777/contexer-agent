@@ -24,7 +24,7 @@ Chromium, and `contexer setup --browser` does it on its own.
 
 The package is [on PyPI](https://pypi.org/project/contexer-agent/). For the newest
 code before a release, install from GitHub:
-`uv tool install "git+https://github.com/murtuza777/contexer-agent.git#subdirectory=contexer-agent"`.
+`uv tool install "git+https://github.com/contexer-agent/contexer-agent.git#subdirectory=contexer-agent"`.
 `uv tool install` and `pipx` put `contexer` on your PATH in its own
 environment; if `contexer` is "not recognized" after a `pip` install, see
 [Windows notes](try-it.md#if-the-install-fails-on-windows).
@@ -301,7 +301,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.0.0        # if your app needs Node
         with: { node-version: "22" }
-      - uses: murtuza777/contexer-agent@main
+      - uses: contexer-agent/contexer-agent@main
         with:
           working-directory: .
 ```

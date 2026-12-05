@@ -11,7 +11,7 @@ In short:
   anywhere else connected to the project.
 
 To report a problem, contact the maintainer through a
-[private security advisory](https://github.com/murtuza777/contexer-agent/security/advisories/new)
+[private security advisory](https://github.com/contexer-agent/contexer-agent/security/advisories/new)
 (it is visible only to the maintainers) and say it is a conduct report.
 Reports are kept confidential.
 

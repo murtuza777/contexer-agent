@@ -79,7 +79,7 @@ Honest gaps:
 ## What is next
 
 In order (the full list is in [the roadmap](production/roadmap.md) and the
-[open issues](https://github.com/murtuza777/contexer-agent/issues)):
+[open issues](https://github.com/contexer-agent/contexer-agent/issues)):
 
 | Next | What it is for |
 | --- | --- |

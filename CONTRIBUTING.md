@@ -6,7 +6,7 @@ pull request needs.
 ## Set up
 
 ```bash
-git clone https://github.com/murtuza777/contexer-agent.git
+git clone https://github.com/contexer-agent/contexer-agent.git
 cd contexer-agent/contexer-agent
 python -m venv .venv
 # Windows: .venv\Scripts\activate    Linux/macOS: source .venv/bin/activate

@@ -788,7 +788,7 @@ and a weak check proves little. Read the checks before you approve them.
 ## 9. Developing Contexer
 
 ```bash
-git clone https://github.com/murtuza777/contexer-agent
+git clone https://github.com/contexer-agent/contexer-agent
 cd contexer-agent/contexer-agent
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
@@ -858,7 +858,7 @@ What is worth writing down:
 - how long it took and what it cost;
 - the run folder (`.contexer/runs/<id>/report.html`) for anything odd.
 
-Issues: https://github.com/murtuza777/contexer-agent/issues
+Issues: https://github.com/contexer-agent/contexer-agent/issues
 
 ---
 

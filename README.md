@@ -1,8 +1,8 @@
 # Contexer
 
 [![PyPI](https://img.shields.io/pypi/v/contexer-agent.svg)](https://pypi.org/project/contexer-agent/)
-[![CI](https://github.com/murtuza777/contexer-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/murtuza777/contexer-agent/actions/workflows/ci.yml)
-[![Acceptance gate](https://github.com/murtuza777/contexer-agent/actions/workflows/acceptance-gate.yml/badge.svg)](https://github.com/murtuza777/contexer-agent/actions/workflows/acceptance-gate.yml)
+[![CI](https://github.com/contexer-agent/contexer-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/contexer-agent/contexer-agent/actions/workflows/ci.yml)
+[![Acceptance gate](https://github.com/contexer-agent/contexer-agent/actions/workflows/acceptance-gate.yml/badge.svg)](https://github.com/contexer-agent/contexer-agent/actions/workflows/acceptance-gate.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
